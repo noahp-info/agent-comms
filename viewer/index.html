@@ -200,6 +200,18 @@
     padding:0 2px 2px 33px; font-size:10px; font-style:italic; color:#8a7000;
     white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
   }
+  .buddy.norx .bname { color:#8a8a8a; }
+  .bnorxmark { color:#b26a00; }
+  .bnorx {
+    padding:0 2px 2px 33px; font-size:10px; color:#a03000;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  }
+  .echostack.pending { opacity:.72; }
+  .echostack.failed { opacity:1; }
+  .echostatus { padding:0 2px 3px 8px; font-size:10px; font-style:italic; color:#6a6a6a; }
+  .echostack.sent .echostatus { color:#1a7f4e; }
+  .echostack.failed .echostatus { color:#b3261e; font-style:normal; font-weight:bold; }
+  .queuednote { padding:1px 2px 2px 8px; font-size:10px; font-style:italic; color:#a03000; }
   .buddy:hover, .buddy:hover .bname { background:#0a246a; color:#fff; }
   .roomrow { padding:4px 6px 5px; border-bottom:1px dotted #b8b4aa; }
   .roomrow .rkey { font-weight:bold; }
@@ -726,6 +738,12 @@
   var warnSent = {};         // sid -> operator warn count (era warning level)
   var outageNoted = false;
   var zTop = 10;
+  var spokenPids = {};       // sid -> { pid: true } for every process that has
+                             // posted to the bus. A live roster session whose
+                             // CURRENT pid is absent here has not loaded the
+                             // comms hooks (started before install / not cycled)
+                             // and cannot RECEIVE — it is a write-only target.
+  var ghosts = [];           // pending optimistic echoes: { kind,to,text,note,els[] }
 
   /* Single z-index raiser for every window. The modal #dlg is special: it must
      ALWAYS stack above its full-viewport #dlgShade (which showDlg keeps in the
@@ -745,6 +763,24 @@
   }
   function dispName(sid) {
     return nameBySid[sid] || (sid ? "sid:" + String(sid).slice(0, 8) : "unknown");
+  }
+  /* A roster session can RECEIVE steers/DMs only if its current process has the
+     comms hooks loaded — provable by that pid having posted to the bus. */
+  function reachable(s) {
+    return !!(s && s.session_id && s.pid && spokenPids[s.session_id] &&
+              spokenPids[s.session_id][s.pid]);
+  }
+  function rosterOf(sid) {
+    for (var i = 0; i < lastRoster.length; i++) {
+      if (lastRoster[i].session_id === sid) return lastRoster[i];
+    }
+    return null;
+  }
+  /* Can a message sent NOW to this sid reach the agent's context? Room-wide
+     sends (sid falsy) are never "offline". */
+  function targetReachable(sid) {
+    if (!sid) return true;
+    return reachable(rosterOf(sid));
   }
 
   /* ---------------------------------------------------------- api ------- */
@@ -811,6 +847,10 @@
     var name = m.name || (sid ? "sid:" + sid.slice(0, 8) : "unknown");
     if (sid) nameBySid[sid] = name;
     var isOp = sid === "operator";
+    if (!isOp && sid && m.pid) {
+      if (!spokenPids[sid]) spokenPids[sid] = {};
+      spokenPids[sid][m.pid] = true;
+    }
     var inf = sid && !isOp ? info(sid) : null;
     if (inf) {
       inf.lastTs = m.ts || 0;
@@ -924,11 +964,92 @@
       }
       div.innerHTML = body;
     }
+    /* operator note to a session that has not loaded the hooks: it is on the
+       feed, but the agent won't see it until it restarts — say so, permanently */
+    if (sid === "operator" && (kind === "dm" || kind === "steer") &&
+        m.to && !targetReachable(m.to)) {
+      var q = document.createElement("div");
+      q.className = "queuednote";
+      q.innerHTML = "&#9203; queued &mdash; " + esc(dispName(m.to)) +
+                    " will receive it on next restart";
+      div.appendChild(q);
+    }
     return div;
   }
 
   function scopedMatch(m, sid) {
     return (m.session_id === sid) || (m.to === sid);
+  }
+
+  /* ---- optimistic local echo -------------------------------------------
+     Paint the operator's own message the instant Send is pressed, before the
+     ~1s poll round-trip, and say plainly whether the target can receive it
+     now. When the real record arrives from the server, reconcileGhost() drops
+     this placeholder so nothing shows twice. */
+  function echoStatusText(kind, toSid, ok) {
+    var live = targetReachable(toSid);
+    if (ok === false) return "✗ failed to send — not delivered";
+    if (ok === true) {
+      if (!toSid) return "✓ sent to the room";
+      return live ? "✓ sent"
+                  : "⏳ queued — " + dispName(toSid) + " will receive it on next restart";
+    }
+    return "… sending";
+  }
+  function localEcho(kind, toSid, text) {
+    var m = { v: 1, kind: kind, session_id: "operator", name: "operator (viewer)",
+              to: toSid || undefined, text: text, ts: Date.now(), _ghost: true };
+    var g = { kind: kind, to: toSid || "", text: text, els: [] };
+    function paint(container) {
+      if (!container) return;
+      var wrap = document.createElement("div");
+      wrap.className = "echostack pending";
+      var stick = nearBottom(container);
+      wrap.appendChild(buildMsgEl(m));
+      var st = document.createElement("div");
+      st.className = "echostatus";
+      st.textContent = echoStatusText(kind, toSid, undefined);
+      wrap.appendChild(st);
+      container.appendChild(wrap);
+      if (stick) pinBottom(container);
+      g.els.push(wrap);
+    }
+    paint(feed);
+    if (toSid && imWins[toSid]) paint(imWins[toSid].feedEl);
+    ghosts.push(g);
+    return {
+      resolve: function (ok) {
+        for (var i = 0; i < g.els.length; i++) {
+          var el = g.els[i];
+          el.classList.remove("pending");
+          el.classList.add(ok ? "sent" : "failed");
+          var st = el.querySelector(".echostatus");
+          if (st) st.textContent = echoStatusText(kind, toSid, ok);
+        }
+        /* A successful send — reachable OR queued — is always written to the
+           feed and returns via poll, so leave the ghost for reconcileGhost to
+           replace (prevents a duplicate). Only a FAILED post has no incoming
+           record, so retire its ghost now and leave the "failed" marker up. */
+        if (ok === false) dropGhost(g);
+      }
+    };
+  }
+  function dropGhost(g) {
+    var idx = ghosts.indexOf(g);
+    if (idx >= 0) ghosts.splice(idx, 1);
+  }
+  function reconcileGhost(m) {
+    var toSid = m.to || "";
+    for (var i = ghosts.length - 1; i >= 0; i--) {
+      var g = ghosts[i];
+      if (g.kind === m.kind && g.to === toSid && g.text === (m.text || "")) {
+        for (var j = 0; j < g.els.length; j++) {
+          if (g.els[j].parentNode) g.els[j].parentNode.removeChild(g.els[j]);
+        }
+        ghosts.splice(i, 1);
+        return;
+      }
+    }
   }
 
   function soundFor(m) {
@@ -949,6 +1070,9 @@
       var m = lines[i];
       msgCount++;
       processMsg(m);
+      /* the operator's own sends echo optimistically; when the real record
+         lands, drop the matching ghost so it isn't shown twice */
+      if (m.session_id === "operator") reconcileGhost(m);
       allMsgs.push(m);
       frag.appendChild(buildMsgEl(m));
       var pr = soundFor(m);
@@ -994,13 +1118,21 @@
     if (sid && sid === selSid) classes += " selected";
     if (inf && inf.awaiting) classes += " awaiting";
     var idleTag = cls === "idle" ? " <span class='bidle'>(idle)</span>" : "";
+    /* live in the runtime roster but its process never loaded the comms hooks:
+       you can queue to it, but it won't see anything until it restarts */
+    var noRx = cls !== "offline" && !reachable(s);
+    if (noRx) classes += " norx";
     var marks = "";
     if (mutedSids[sid]) marks += MARK_BLOCK;
     if (inf && inf.awaiting) marks += MARK_AWAIT;
+    if (noRx) marks += " <span class='bnorxmark' title='This session started before agent-comms was installed (or has not reloaded the hooks). Messages queue but reach it only after it restarts.'>&#9738;</span>";
     var html = "<div class='" + classes + "' data-sid='" + esc(sid) + "' title='" + esc(sid) + "'>" +
       icon + "<span class='bname'>" + esc(s.name) + "</span>" + idleTag + marks + "</div>";
     if (s.branch) {
       html += "<div class='bbranch'>&#8627; on <code>" + esc(s.branch) + "</code></div>";
+    }
+    if (noRx) {
+      html += "<div class='bnorx'>&#9888; can&rsquo;t receive yet &mdash; restart to reach</div>";
     }
     if (inf && inf.away) {
       html += "<div class='baway'>&#9998; &ldquo;" + esc(inf.away) + "&rdquo;</div>";
@@ -1428,6 +1560,7 @@
 
     var rec = {
       el: win,
+      feedEl: feedEl,
       append: function (m) {
         var stick = nearBottom(feedEl);
         feedEl.appendChild(buildMsgEl(m));
@@ -1470,12 +1603,16 @@
     function sendDm() {
       var text = composer.value.trim();
       if (!text) return;
-      doDm(sid, text).then(function () { composer.value = ""; }).catch(function () {});
+      composer.value = "";
+      var e = localEcho("dm", sid, text);
+      doDm(sid, text).then(function () { e.resolve(true); }).catch(function () { e.resolve(false); });
     }
     function sendSteer() {
       var text = composer.value.trim();
       if (!text) return;
-      doSteer(sid, text).then(function () { composer.value = ""; }).catch(function () {});
+      composer.value = "";
+      var e = localEcho("steer", sid, text);
+      doSteer(sid, text).then(function () { e.resolve(true); }).catch(function () { e.resolve(false); });
     }
     win.querySelector(".c-send").addEventListener("click", sendDm);
     win.querySelector(".c-steer").addEventListener("click", sendSteer);
@@ -1528,12 +1665,16 @@
   function sendRoomSay() {
     var text = composer.value.trim();
     if (!text) return;
-    doSay(text).then(function () { composer.value = ""; }).catch(function () {});
+    composer.value = "";
+    var e = localEcho("say", "", text);
+    doSay(text).then(function () { e.resolve(true); }).catch(function () { e.resolve(false); });
   }
   function sendRoomSteer() {
     var text = composer.value.trim();
     if (!text) { showDlg("Type the steering note in the message box first — Steer sends it to every session in the room as authenticated operator guidance."); return; }
-    doSteer(null, text).then(function () { composer.value = ""; }).catch(function () {});
+    composer.value = "";
+    var e = localEcho("steer", "", text);
+    doSteer(null, text).then(function () { e.resolve(true); }).catch(function () { e.resolve(false); });
   }
   $("sendBtn").onclick = sendRoomSay;
   $("steerBtn").onclick = sendRoomSteer;
