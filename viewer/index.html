@@ -1,0 +1,727 @@
+<!-- agent-comms retro live viewer — single file, all assets inline, no network beyond same-origin /api -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent-comms — Buddy List</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2020%2020'%3E%3Crect%20width='20'%20height='20'%20fill='%230a246a'/%3E%3Cg%20stroke='%23ffd200'%20stroke-width='2.6'%20stroke-linecap='round'%20fill='none'%3E%3Ccircle%20cx='10'%20cy='4'%20r='2.3'%20fill='%23ffd200'%20stroke='none'/%3E%3Cpath%20d='M10%206.5%20L10%2011'/%3E%3Cpath%20d='M10%207.5%20L4.7%205.6'/%3E%3Cpath%20d='M10%207.5%20L15.3%209.8'/%3E%3Cpath%20d='M10%2011%20L6%2016.2'/%3E%3Cpath%20d='M10%2011%20L14.3%2014.6'/%3E%3C/g%3E%3C/svg%3E">
+<style>
+  /* ------------------------------------------------ era base ------------- */
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { height:100%; }
+  body {
+    background:#008080; /* the classic desktop teal */
+    font-family:Tahoma, "MS Sans Serif", Verdana, Geneva, sans-serif;
+    font-size:11px;
+    color:#000;
+    overflow:hidden;
+    cursor:default;
+  }
+  ::selection { background:#0a246a; color:#fff; }
+
+  /* classic 3-D bevels */
+  .bevel-up {
+    background:#d4d0c8;
+    box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #fff,
+                inset -2px -2px #808080, inset 2px 2px #dfdfdf;
+  }
+  .bevel-down {
+    background:#d4d0c8;
+    box-shadow: inset -1px -1px #fff, inset 1px 1px #0a0a0a,
+                inset -2px -2px #dfdfdf, inset 2px 2px #808080;
+  }
+  .field {
+    background:#fff;
+    box-shadow: inset -1px -1px #fff, inset 1px 1px #808080,
+                inset -2px -2px #dfdfdf, inset 2px 2px #404040;
+  }
+  .groove { box-shadow: inset -1px -1px #fff, inset 1px 1px #808080; }
+
+  /* classic chunky scrollbars (WebKit) + fallback.
+     The standard scrollbar-width/scrollbar-color properties MUST stay scoped
+     to engines without ::-webkit-scrollbar (i.e. Firefox): in Chromium,
+     setting either one disables the whole ::-webkit-scrollbar bevel chrome
+     and falls back to overlay scrollbars that hide entirely on macOS. */
+  @supports not selector(::-webkit-scrollbar) {
+    * { scrollbar-width:auto; scrollbar-color:#d4d0c8 #efede7; }
+  }
+  ::-webkit-scrollbar { width:16px; height:16px; }
+  ::-webkit-scrollbar-track {
+    background:repeating-conic-gradient(#fff 0% 25%, #d4d0c8 0% 50%) 0 0 / 4px 4px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background:#d4d0c8;
+    box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #fff,
+                inset -2px -2px #808080, inset 2px 2px #dfdfdf;
+  }
+  ::-webkit-scrollbar-button {
+    display:block; width:16px; height:16px; background-color:#d4d0c8;
+    box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #fff,
+                inset -2px -2px #808080, inset 2px 2px #dfdfdf;
+    background-repeat:no-repeat; background-position:center;
+  }
+  ::-webkit-scrollbar-button:vertical:decrement {
+    background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><path d='M4.5 9.5l3.5-4 3.5 4z' fill='%23000'/></svg>");
+  }
+  ::-webkit-scrollbar-button:vertical:increment {
+    background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><path d='M4.5 6.5h7l-3.5 4z' fill='%23000'/></svg>");
+  }
+  ::-webkit-scrollbar-corner { background:#d4d0c8; }
+
+  /* ------------------------------------------------ windows -------------- */
+  .win {
+    position:absolute;
+    background:#d4d0c8;
+    padding:3px;
+    box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #dfdfdf,
+                inset -2px -2px #808080, inset 2px 2px #fff,
+                3px 3px 10px rgba(0,0,0,.45);
+    display:flex; flex-direction:column;
+  }
+  .titlebar {
+    height:21px; flex:none;
+    background:linear-gradient(90deg,#0a246a 0%,#3a6ea5 60%,#a6caf0 100%);
+    color:#fff; font-weight:bold;
+    display:flex; align-items:center; gap:4px;
+    padding:0 3px; user-select:none;
+  }
+  .titlebar .ticon { width:16px; height:16px; flex:none; }
+  .titlebar .ttext {
+    flex:1; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
+    font-size:11px; letter-spacing:.2px;
+  }
+  .tbtn {
+    width:16px; height:14px; flex:none;
+    background:#d4d0c8;
+    box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #fff,
+                inset -2px -2px #808080, inset 2px 2px #dfdfdf;
+    color:#000; font-size:9px; font-weight:bold; line-height:12px;
+    text-align:center; margin-left:2px;
+  }
+  .tbtn:active {
+    box-shadow: inset -1px -1px #fff, inset 1px 1px #0a0a0a,
+                inset -2px -2px #dfdfdf, inset 2px 2px #808080;
+  }
+  .menubar {
+    flex:none; display:flex; align-items:center;
+    padding:2px 2px 3px; gap:2px; user-select:none;
+  }
+  .menubar span { padding:1px 6px; }
+  .menubar span:hover { background:#0a246a; color:#fff; }
+  .menubar .mright { margin-left:auto; padding-right:6px; color:#000; }
+  .menubar .mright:hover { background:none; color:#000; }
+  .statusbar {
+    flex:none; display:flex; gap:2px; margin-top:3px; user-select:none;
+  }
+  .statusbar .cell {
+    box-shadow: inset -1px -1px #fff, inset 1px 1px #808080;
+    padding:2px 6px; white-space:nowrap; overflow:hidden;
+  }
+  .statusbar .grow { flex:1; }
+
+  button.b98 {
+    font-family:inherit; font-size:11px; color:#000;
+    background:#d4d0c8; border:none; padding:3px 10px;
+    box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #fff,
+                inset -2px -2px #808080, inset 2px 2px #dfdfdf;
+  }
+  button.b98:active {
+    box-shadow: inset -1px -1px #fff, inset 1px 1px #0a0a0a,
+                inset -2px -2px #dfdfdf, inset 2px 2px #808080;
+    padding:4px 9px 2px 11px;
+  }
+  button.b98[disabled] { color:#808080; text-shadow:1px 1px 0 #fff; }
+
+  /* ------------------------------------------------ buddy list ----------- */
+  #buddyWin { left:22px; top:18px; width:205px; height:calc(100% - 48px); min-height:430px; }
+  #buddyAd {
+    flex:none; height:52px; margin:1px 0 3px;
+    background:linear-gradient(180deg,#000 0%,#1a1a4e 70%,#000 100%);
+    box-shadow: inset -1px -1px #fff, inset 1px 1px #808080;
+    color:#fff; text-align:center; overflow:hidden;
+    display:flex; flex-direction:column; justify-content:center; gap:1px;
+    user-select:none;
+  }
+  #buddyAd .ad1 { color:#ffd200; font-size:9px; letter-spacing:2px; font-weight:bold; }
+  #buddyAd .ad1 .blink { animation:blink 1.1s steps(1) infinite; color:#ff4040; }
+  @keyframes blink { 50% { opacity:0; } }
+  #buddyAd .ad2 { font-weight:bold; font-size:11px; font-style:italic; }
+  #buddyAd .ad3 { background:#c00000; font-size:9px; font-weight:bold; letter-spacing:1px; margin-top:2px; }
+  .tabs { flex:none; display:flex; align-items:flex-end; padding:2px 2px 0; user-select:none; }
+  .tab {
+    padding:3px 12px 2px;
+    background:#d4d0c8;
+    box-shadow: inset -1px 0 #0a0a0a, inset 1px 1px #fff, inset -2px 0 #808080;
+    margin-right:1px; position:relative; top:1px; color:#404040;
+  }
+  .tab.active { padding:4px 14px 3px; font-weight:bold; color:#000; z-index:2; }
+  #buddyTree {
+    flex:1; overflow-y:scroll; overflow-x:hidden; /* scroll (not auto): the beveled gutter is part of the chrome, always visible */
+    margin:0 1px; padding:3px 2px;
+  }
+  .bgroup { font-weight:bold; padding:2px 2px 1px; white-space:nowrap; }
+  .bgroup .arrow { display:inline-block; width:10px; }
+  .buddy { padding:1px 2px 1px 16px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .buddy .bicon { display:inline-block; width:13px; height:13px; vertical-align:-2px; margin-right:4px; }
+  .buddy .bname { color:#000; }
+  .buddy.idle .bname, .buddy.offline .bname { color:#808080; }
+  .buddy .bidle { color:#808080; font-size:10px; }
+  .bbranch {
+    padding:0 2px 2px 33px; font-size:10px; font-style:italic; color:#6a6a6a;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  }
+  .buddy:hover, .buddy:hover .bname { background:#0a246a; color:#fff; }
+  #buddyTools {
+    flex:none; display:flex; gap:3px; padding:4px 3px 2px; align-items:center;
+  }
+  .toolbtn {
+    width:34px; height:26px; background:#d4d0c8;
+    box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #fff,
+                inset -2px -2px #808080, inset 2px 2px #dfdfdf;
+    display:flex; align-items:center; justify-content:center;
+  }
+  .toolbtn:active {
+    box-shadow: inset -1px -1px #fff, inset 1px 1px #0a0a0a,
+                inset -2px -2px #dfdfdf, inset 2px 2px #808080;
+  }
+  #ticker {
+    flex:none; margin-top:3px; padding:2px 4px;
+    box-shadow: inset -1px -1px #fff, inset 1px 1px #808080;
+    white-space:nowrap; overflow:hidden; font-size:10px; user-select:none;
+  }
+  #ticker .up { color:#007000; font-weight:bold; }
+  #tickerNote { flex:none; font-size:9px; color:#404040; padding:1px 4px 0; white-space:nowrap; overflow:hidden; }
+
+  /* ------------------------------------------------ IM window ------------ */
+  #imWin { left:252px; top:34px; width:604px; height:calc(100% - 76px); min-height:430px; min-width:420px; }
+  #feed {
+    flex:1; overflow-y:scroll; margin:0 1px; /* scroll (not auto): keep the classic gutter visible even when empty */
+    padding:5px 7px; background:#fff;
+    font-family:Arial, Helvetica, sans-serif; font-size:12px; line-height:1.45;
+  }
+  #feed .msg { margin:1px 0; word-wrap:break-word; }
+  #feed .sn { font-weight:bold; }
+  #feed .ts { color:#7f7f7f; font-size:10px; }
+  #feed .sys { color:#808080; font-style:italic; font-size:11px; }
+  #feed .touch { color:#8a8a8a; font-style:italic; font-size:11px; }
+  #feed .touch code, #feed .refiles code, .bbranch code {
+    font-family:"Courier New", Courier, monospace; font-size:10px; font-style:normal;
+  }
+  #feed .refiles { color:#7f7f7f; font-size:10px; padding-left:14px; }
+  #feed .away { color:#606060; font-style:italic; }
+  #feed .dmtag { color:#a00000; font-size:10px; font-weight:bold; }
+  .dmmsg { background:#fdf3d8; }
+
+  .warnbox {
+    margin:4px 0; padding:5px 7px 5px 30px; position:relative;
+    background:#ffffe1;
+    border:1px solid #808080;
+    box-shadow: inset 1px 1px #fff, 1px 1px 0 #404040;
+    font-family:Tahoma, Verdana, sans-serif; font-size:11px;
+  }
+  .warnbox .wicon { position:absolute; left:6px; top:5px; width:18px; height:18px; }
+  .warnbox .wtitle { color:#c00000; font-weight:bold; letter-spacing:.4px; }
+  .warnbox .wlevel { color:#808080; font-size:10px; font-style:italic; margin-top:2px; }
+
+  #fmtbar {
+    flex:none; display:flex; gap:2px; padding:3px 2px 2px; align-items:center;
+    border-top:1px solid #fff; margin-top:2px;
+  }
+  .fbtn {
+    min-width:22px; height:20px; padding:0 4px;
+    background:#d4d0c8;
+    box-shadow: inset -1px -1px #808080, inset 1px 1px #fff;
+    display:flex; align-items:center; justify-content:center;
+    font-size:11px; color:#404040; user-select:none;
+  }
+  .fbtn b, .fbtn i, .fbtn u { font-size:11px; }
+  .fsep { width:2px; height:18px; box-shadow: inset 1px 0 #808080, inset -1px 0 #fff; margin:0 2px; }
+  #composer {
+    flex:none; height:52px; margin:0 1px;
+    background:#fff; overflow-y:auto;
+    box-shadow: inset -1px -1px #fff, inset 1px 1px #808080,
+                inset -2px -2px #dfdfdf, inset 2px 2px #404040;
+    padding:4px 6px; color:#808080; font-style:italic;
+    font-family:Arial, Helvetica, sans-serif; font-size:12px;
+  }
+  #sendRow {
+    flex:none; display:flex; align-items:stretch; gap:6px; padding:4px 2px 2px;
+  }
+  .bigbtn {
+    width:52px; padding:2px 0 3px;
+    background:#d4d0c8;
+    box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #fff,
+                inset -2px -2px #808080, inset 2px 2px #dfdfdf;
+    display:flex; flex-direction:column; align-items:center; justify-content:center; gap:1px;
+    font-size:10px; user-select:none;
+  }
+  .bigbtn:active {
+    box-shadow: inset -1px -1px #fff, inset 1px 1px #0a0a0a,
+                inset -2px -2px #dfdfdf, inset 2px 2px #808080;
+  }
+  .bigbtn.dim { color:#808080; text-shadow:1px 1px 0 #fff; }
+  .bigbtn.dim svg { opacity:.45; filter:grayscale(1); }
+  .bigbtn .blabel u { text-decoration:underline; }
+  #sendBtn { margin-left:auto; width:64px; }
+  #sendBtn .sendword { color:#7a0000; font-weight:bold; font-size:12px; }
+  #meter { display:flex; gap:1px; margin-top:2px; }
+  #meter i {
+    width:7px; height:4px; display:block;
+    box-shadow: inset 0 0 0 1px #404040;
+  }
+
+  /* ------------------------------------------------ dialog --------------- */
+  #dlgShade { position:fixed; inset:0; display:none; z-index:900; }
+  #dlg {
+    position:fixed; z-index:901; width:330px; display:none;
+    left:calc(50% - 165px); top:36%;
+  }
+  #dlg .dbody { display:flex; gap:12px; padding:14px 12px 10px; align-items:flex-start; }
+  #dlg .dbody .dicon { flex:none; width:32px; height:32px; }
+  #dlg .dbody .dtext { padding-top:4px; line-height:1.5; }
+  #dlg .drow { display:flex; justify-content:center; padding:4px 0 8px; }
+  #dlg .drow button { min-width:72px; }
+
+  .offscreen { position:absolute; left:-9999px; }
+</style>
+
+<div id="desktop">
+
+  <!-- ============================ buddy list window ====================== -->
+  <div class="win" id="buddyWin">
+    <div class="titlebar" data-drag="buddyWin">
+      <svg class="ticon" viewBox="0 0 20 20" aria-hidden="true">
+        <g stroke="#ffd200" stroke-width="2.6" stroke-linecap="round" fill="none">
+          <circle cx="10" cy="4" r="2.3" fill="#ffd200" stroke="none"/>
+          <path d="M10 6.5 L10 11"/><path d="M10 7.5 L4.7 5.6"/><path d="M10 7.5 L15.3 9.8"/>
+          <path d="M10 11 L6 16.2"/><path d="M10 11 L14.3 14.6"/>
+        </g>
+      </svg>
+      <span class="ttext" id="buddyTitle">agent-comms — Buddy List</span>
+      <span class="tbtn">&#8211;</span><span class="tbtn">&#9633;</span><span class="tbtn" id="buddyClose">&#10005;</span>
+    </div>
+    <div class="menubar">
+      <span><u>M</u>y Comms</span><span><u>P</u>eople</span><span><u>H</u>elp</span>
+    </div>
+    <div id="buddyAd">
+      <div class="ad1">AGENT&#8211;COMMS <span class="blink">&#9679; LIVE</span></div>
+      <div class="ad2">Every session. One room.</div>
+      <div class="ad3">ZERO DAEMONS &#8212; CLICK HERE</div>
+    </div>
+    <div class="tabs">
+      <div class="tab active">Online</div>
+      <div class="tab">List Setup</div>
+    </div>
+    <div class="field" id="buddyTree"><!-- filled by JS --></div>
+    <div id="buddyTools">
+      <div class="toolbtn" title="Instant Message (read-only viewer)">
+        <svg width="18" height="16" viewBox="0 0 18 16"><path d="M2 2h14v9H8l-4 4v-4H2z" fill="#fffbe0" stroke="#404040"/><path d="M5 5h8M5 7.5h6" stroke="#a00000" stroke-width="1.2"/></svg>
+      </div>
+      <div class="toolbtn" title="Chat (read-only viewer)">
+        <svg width="18" height="16" viewBox="0 0 18 16"><circle cx="6" cy="5" r="2.4" fill="#f7b500" stroke="#5c4a00"/><circle cx="12" cy="5" r="2.4" fill="#f7b500" stroke="#5c4a00"/><path d="M2.5 14c0-3 2-4.5 4.5-4.5h4c2.5 0 4.5 1.5 4.5 4.5z" fill="#f7b500" stroke="#5c4a00"/></svg>
+      </div>
+      <div class="toolbtn" title="Session info">
+        <svg width="18" height="16" viewBox="0 0 18 16"><rect x="3" y="1.5" width="12" height="13" fill="#fff" stroke="#404040"/><path d="M9 4.2a1.1 1.1 0 100 .01z" fill="#0a246a"/><circle cx="9" cy="4.6" r="1.15" fill="#0a246a"/><path d="M9 6.8v5" stroke="#0a246a" stroke-width="1.8"/></svg>
+      </div>
+      <button class="b98" style="margin-left:auto" id="setupBtn">Setup</button>
+    </div>
+    <div id="ticker">&#9642; COMMS <span id="tickerPort">----</span> <span class="up" id="tickerDelta">&#9650;0.00</span> &nbsp;<span id="tickerMsgs">0 msgs</span></div>
+    <div id="tickerNote">Feed delayed at most 2 seconds.</div>
+    <div class="statusbar">
+      <span class="cell grow" id="buddyStatus">connecting&#8230;</span>
+    </div>
+  </div>
+
+  <!-- ============================ IM feed window ========================= -->
+  <div class="win" id="imWin">
+    <div class="titlebar" data-drag="imWin">
+      <svg class="ticon" viewBox="0 0 20 20" aria-hidden="true">
+        <g stroke="#ffd200" stroke-width="2.6" stroke-linecap="round" fill="none">
+          <circle cx="10" cy="4" r="2.3" fill="#ffd200" stroke="none"/>
+          <path d="M10 6.5 L10 11"/><path d="M10 7.5 L4.7 5.6"/><path d="M10 7.5 L15.3 9.8"/>
+          <path d="M10 11 L6 16.2"/><path d="M10 11 L14.3 14.6"/>
+        </g>
+      </svg>
+      <span class="ttext" id="imTitle">Room Feed — Instant Message</span>
+      <span class="tbtn">&#8211;</span><span class="tbtn">&#9633;</span><span class="tbtn" id="imClose">&#10005;</span>
+    </div>
+    <div class="menubar">
+      <span><u>F</u>ile</span><span><u>E</u>dit</span><span><u>I</u>nsert</span><span>P<u>e</u>ople</span>
+      <span class="mright" id="warnLevel">Room Warning Level: 0%</span>
+    </div>
+    <div id="feed"><!-- filled by JS --></div>
+    <div id="fmtbar">
+      <div class="fbtn" title="Font">A<small>&#9662;</small></div>
+      <div class="fbtn" title="Color"><span style="color:#a00000">A</span></div>
+      <div class="fsep"></div>
+      <div class="fbtn"><b>B</b></div>
+      <div class="fbtn"><i>I</i></div>
+      <div class="fbtn"><u>U</u></div>
+      <div class="fsep"></div>
+      <div class="fbtn" style="color:#0000c0;text-decoration:underline">link</div>
+      <div class="fbtn" title="Smiley">
+        <svg width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="6" fill="#ffd200" stroke="#5c4a00"/><circle cx="4.8" cy="5.4" r=".9" fill="#000"/><circle cx="9.2" cy="5.4" r=".9" fill="#000"/><path d="M4 8.5c1.6 2 4.4 2 6 0" stroke="#5c4a00" stroke-width="1.1" fill="none"/></svg>
+      </div>
+    </div>
+    <div id="composer">This viewer is read-only &#8212; messages are sent from sessions with <span style="font-family:'Courier New',monospace;font-style:normal">/comms say</span></div>
+    <div id="sendRow">
+      <div class="bigbtn dim" id="warnBtn">
+        <svg width="16" height="16" viewBox="0 0 16 16"><path d="M9 1 4 9h3l-1.5 6L12 6H8.5z" fill="#ffd200" stroke="#806000" stroke-width=".8"/></svg>
+        <span class="blabel"><u>W</u>arn</span>
+      </div>
+      <div class="bigbtn dim" id="blockBtn">
+        <svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2" fill="none" stroke="#c00000" stroke-width="1.8"/><path d="M3.8 3.8 12.2 12.2" stroke="#c00000" stroke-width="1.8"/></svg>
+        <span class="blabel"><u>B</u>lock</span>
+      </div>
+      <div class="bigbtn" id="sendBtn">
+        <svg width="20" height="18" viewBox="0 0 20 20">
+          <g stroke="#c8a000" stroke-width="2.4" stroke-linecap="round" fill="none">
+            <circle cx="10" cy="4" r="2.2" fill="#c8a000" stroke="none"/>
+            <path d="M10 6.4 L10 11"/><path d="M10 7.4 L5 5.6"/><path d="M10 7.4 L15 9.6"/>
+            <path d="M10 11 L6.2 16"/><path d="M10 11 L14 14.4"/>
+          </g>
+        </svg>
+        <span class="sendword">Send</span>
+        <span id="meter">
+          <i style="background:#c00000"></i><i style="background:#c00000"></i>
+          <i style="background:#ffd200"></i><i style="background:#ffd200"></i>
+          <i style="background:#00a000"></i><i style="background:#00a000"></i>
+        </span>
+      </div>
+    </div>
+    <div class="statusbar">
+      <span class="cell grow" id="imStatus">&nbsp;</span>
+      <span class="cell" id="imClock">--:--</span>
+    </div>
+  </div>
+
+  <!-- ============================ modal dialog =========================== -->
+  <div id="dlgShade"></div>
+  <div class="win" id="dlg">
+    <div class="titlebar" data-drag="dlg">
+      <span class="ttext" id="dlgTitle">agent-comms</span>
+      <span class="tbtn" id="dlgX">&#10005;</span>
+    </div>
+    <div class="dbody">
+      <svg class="dicon" viewBox="0 0 32 32">
+        <circle cx="16" cy="16" r="14" fill="#fff" stroke="#000080" stroke-width="1.6"/>
+        <path d="M16 6a2.6 2.6 0 100 5.2A2.6 2.6 0 0016 6z" fill="#000080"/>
+        <path d="M13 14h4v9h2.4v2.4H13V23h1.6v-6.6H13z" fill="#000080"/>
+      </svg>
+      <div class="dtext" id="dlgText"></div>
+    </div>
+    <div class="drow"><button class="b98" id="dlgOk">OK</button></div>
+  </div>
+
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  /* ---------------------------------------------------------- helpers --- */
+  var feed = document.getElementById("feed");
+  var tree = document.getElementById("buddyTree");
+
+  function esc(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function fmtTime(ms) {
+    var d = new Date(ms);
+    var h = d.getHours(), m = d.getMinutes(), s = d.getSeconds();
+    var ap = h >= 12 ? "PM" : "AM";
+    h = h % 12; if (h === 0) h = 12;
+    function p(n) { return (n < 10 ? "0" : "") + n; }
+    return h + ":" + p(m) + ":" + p(s) + " " + ap;
+  }
+  function fmtShort(ms) {
+    var d = new Date(ms);
+    var h = d.getHours(), m = d.getMinutes();
+    var ap = h >= 12 ? "PM" : "AM";
+    h = h % 12; if (h === 0) h = 12;
+    return h + ":" + (m < 10 ? "0" : "") + m + " " + ap;
+  }
+
+  /* deterministic era palette per screenname */
+  var PALETTE = ["#c00000", "#0000c0", "#007000", "#700070", "#005080", "#804000"];
+  var colorCache = {};
+  var colorNext = 0;
+  function colorFor(sid) {
+    if (!sid) return "#000";
+    if (!colorCache[sid]) colorCache[sid] = PALETTE[colorNext++ % PALETTE.length];
+    return colorCache[sid];
+  }
+
+  var MAN = function (fill, stroke) {
+    return "<svg class='bicon' viewBox='0 0 20 20'><g stroke='" + stroke +
+      "' stroke-width='2.6' stroke-linecap='round' fill='none'>" +
+      "<circle cx='10' cy='4' r='2.3' fill='" + fill + "' stroke='none'/>" +
+      "<path d='M10 6.5 L10 11'/><path d='M10 7.5 L4.7 5.6'/><path d='M10 7.5 L15.3 9.8'/>" +
+      "<path d='M10 11 L6 16.2'/><path d='M10 11 L14.3 14.6'/></g></svg>";
+  };
+  var MAN_ON = MAN("#f7b500", "#f7b500");
+  var MAN_IDLE = MAN("#b0b0a8", "#b0b0a8");
+  var MAN_OFF = MAN("#cfcdc7", "#cfcdc7");
+
+  /* ---------------------------------------------------------- state ----- */
+  var since = 0;
+  var msgCount = 0;
+  var warnCount = 0;
+  var nameBySid = {};        // sid -> display name (from feed + roster)
+  var presenceBySid = {};    // sid -> "on" | "off"  (last join/leave seen in feed)
+  var connected = false;
+  var roomKey = "";
+
+  /* ---------------------------------------------------------- feed ------ */
+  function nearBottom() {
+    return feed.scrollHeight - feed.scrollTop - feed.clientHeight < 48;
+  }
+  function pinBottom() { feed.scrollTop = feed.scrollHeight; }
+
+  function fileChips(files) {
+    if (!files || !files.length) return "";
+    var out = [];
+    for (var i = 0; i < files.length; i++) out.push("<code>" + esc(files[i]) + "</code>");
+    return out.join(", ");
+  }
+
+  function renderMsg(m) {
+    var sid = m.session_id || "";
+    var name = m.name || (sid ? "sid:" + sid.slice(0, 8) : "unknown");
+    if (sid) nameBySid[sid] = name;
+    var t = fmtTime(m.ts || Date.now());
+    var col = colorFor(sid);
+    var div = document.createElement("div");
+    div.className = "msg";
+    var kind = m.kind;
+
+    if (kind === "join") {
+      presenceBySid[sid] = "on";
+      div.className = "msg sys";
+      div.innerHTML = "*** " + esc(name) + " signed on at " + esc(fmtShort(m.ts)) + ". ***";
+    } else if (kind === "leave") {
+      presenceBySid[sid] = "off";
+      div.className = "msg sys";
+      div.innerHTML = "*** " + esc(name) + " signed off at " + esc(fmtShort(m.ts)) + ". ***";
+    } else if (kind === "touch") {
+      presenceBySid[sid] = "on";
+      div.className = "msg touch";
+      div.innerHTML = esc(name) + " is working in " + (fileChips(m.files) || "<code>?</code>");
+    } else if (kind === "status") {
+      presenceBySid[sid] = "on";
+      div.className = "msg away";
+      div.innerHTML = esc(name) + " set an away message: &ldquo;" + esc(m.text) + "&rdquo;";
+    } else if (kind === "overlap") {
+      warnCount++;
+      div.className = "warnbox";
+      div.innerHTML =
+        "<svg class='wicon' viewBox='0 0 20 20'>" +
+        "<path d='M10 1.5 19 18 H1z' fill='#ffd200' stroke='#806000' stroke-width='1'/>" +
+        "<path d='M10 7v5.4' stroke='#000' stroke-width='2'/><circle cx='10' cy='15' r='1.15' fill='#000'/></svg>" +
+        "<span class='wtitle'>OVERLAP WARNING</span> <span class='ts'>(" + esc(t) + ")</span><br>" +
+        esc(m.text || "") +
+        (m.files && m.files.length ? "<br><span class='refiles' style='padding-left:0'>files: " + fileChips(m.files) + "</span>" : "") +
+        "<div class='wlevel'>" + esc(name) + "&rsquo;s warning level was increased.</div>";
+      updateWarnLevel();
+    } else if (kind === "dm") {
+      presenceBySid[sid] = "on";
+      var toName = nameBySid[m.to] || (m.to ? "sid:" + String(m.to).slice(0, 8) : "?");
+      div.className = "msg dmmsg";
+      div.innerHTML =
+        "<span class='sn' style='color:" + col + "'>" + esc(name) + "</span> " +
+        "<span class='ts'>(" + esc(t) + ")</span> " +
+        "<span class='dmtag'>&#9993; private to " + esc(toName) + "</span>: " +
+        esc(m.text || "");
+    } else { /* say + anything unknown renders as a plain message */
+      presenceBySid[sid] = "on";
+      var body =
+        "<span class='sn' style='color:" + col + "'>" + esc(name) + "</span> " +
+        "<span class='ts'>(" + esc(t) + ")</span>: " + esc(m.text || "");
+      if (m.files && m.files.length) {
+        body += "<div class='refiles'>re: " + fileChips(m.files) + "</div>";
+      }
+      div.innerHTML = body;
+    }
+    return div;
+  }
+
+  function appendLines(lines) {
+    if (!lines.length) return;
+    var stick = nearBottom();
+    var frag = document.createDocumentFragment();
+    for (var i = 0; i < lines.length; i++) {
+      msgCount++;
+      frag.appendChild(renderMsg(lines[i]));
+    }
+    feed.appendChild(frag);
+    while (feed.childNodes.length > 500) feed.removeChild(feed.firstChild);
+    if (stick) pinBottom();
+    document.getElementById("tickerMsgs").textContent = msgCount + " msgs";
+  }
+
+  function updateWarnLevel() {
+    var lvl = Math.min(100, warnCount * 10);
+    document.getElementById("warnLevel").textContent = "Room Warning Level: " + lvl + "%";
+  }
+
+  /* ---------------------------------------------------------- buddies --- */
+  function buddyRow(s, cls, icon) {
+    var idleTag = cls === "idle" ? " <span class='bidle'>(idle)</span>" : "";
+    var html = "<div class='buddy " + cls + "' title='" + esc(s.session_id || "") + "'>" +
+      icon + "<span class='bname'>" + esc(s.name) + "</span>" + idleTag + "</div>";
+    if (s.branch) {
+      html += "<div class='bbranch'>&#8627; on <code>" + esc(s.branch) + "</code></div>";
+    }
+    return html;
+  }
+
+  function renderRoster(sessions) {
+    var online = [], idle = [], i;
+    for (i = 0; i < sessions.length; i++) {
+      var s = sessions[i];
+      if (s.session_id) nameBySid[s.session_id] = s.name;
+      (s.status === "idle" ? idle : online).push(s);
+    }
+    /* offline = seen in the feed but no longer in the live roster */
+    var liveSids = {};
+    for (i = 0; i < sessions.length; i++) liveSids[sessions[i].session_id] = 1;
+    var offline = [];
+    for (var sid in presenceBySid) {
+      if (!liveSids[sid]) offline.push({ name: nameBySid[sid] || "sid:" + sid.slice(0, 8), session_id: sid, branch: "" });
+    }
+    var total = online.length + idle.length + offline.length;
+    var html = "";
+    html += "<div class='bgroup'><span class='arrow'>&#9662;</span>Online (" + online.length + "/" + total + ")</div>";
+    for (i = 0; i < online.length; i++) html += buddyRow(online[i], "on", MAN_ON);
+    html += "<div class='bgroup'><span class='arrow'>&#9662;</span>Idle (" + idle.length + "/" + total + ")</div>";
+    for (i = 0; i < idle.length; i++) html += buddyRow(idle[i], "idle", MAN_IDLE);
+    html += "<div class='bgroup'><span class='arrow'>&#9656;</span>Offline (" + offline.length + "/" + total + ")</div>";
+    for (i = 0; i < offline.length; i++) html += buddyRow(offline[i], "offline", MAN_OFF);
+    tree.innerHTML = html;
+    document.getElementById("buddyStatus").textContent =
+      (connected ? "Online" : "Reconnecting…") + " — " + online.length + " active, " + idle.length + " idle";
+  }
+
+  /* ---------------------------------------------------------- polling --- */
+  function pollMessages() {
+    fetch("/api/messages?since=" + since, { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        connected = true;
+        if (d.rotated) {
+          var note = document.createElement("div");
+          note.className = "msg sys";
+          note.textContent = "*** feed rotated — showing the new log ***";
+          feed.appendChild(note);
+        }
+        since = d.next || 0;
+        appendLines(d.lines || []);
+        setStatus();
+      })
+      .catch(function () { connected = false; setStatus(); });
+  }
+
+  function pollRoster() {
+    fetch("/api/roster", { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        connected = true;
+        renderRoster(Array.isArray(d) ? d : (d.sessions || []));
+      })
+      .catch(function () { connected = false; renderRoster([]); });
+  }
+
+  var roomPaused = false;
+  function pollRoom() {
+    fetch("/api/room", { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        roomKey = d.room_key || "";
+        roomPaused = !!(d.flags && d.flags.paused);
+        document.getElementById("buddyTitle").textContent = "agent-comms — Buddy List";
+        document.getElementById("imTitle").textContent =
+          "Room: " + (roomKey || "?") + (roomPaused ? "  [PAUSED]" : "") + " — Instant Message";
+        document.title = "agent-comms — " + (roomKey || "Buddy List");
+        setStatus();
+      })
+      .catch(function () {});
+  }
+
+  function setStatus() {
+    var el = document.getElementById("imStatus");
+    if (!connected) { el.textContent = "Reconnecting to viewer server…"; return; }
+    el.textContent = roomPaused
+      ? "Room is paused — hooks are quiet, feed may be stale."
+      : "Live — polling the room feed every 1.2s (read-only).";
+  }
+
+  function tickClock() {
+    document.getElementById("imClock").textContent = fmtShort(Date.now());
+  }
+
+  /* ---------------------------------------------------------- dialog ---- */
+  var dlg = document.getElementById("dlg"), shade = document.getElementById("dlgShade");
+  function showDlg(text) {
+    document.getElementById("dlgText").textContent = text;
+    dlg.style.display = "flex"; shade.style.display = "block";
+  }
+  function hideDlg() { dlg.style.display = "none"; shade.style.display = "none"; }
+  document.getElementById("dlgOk").onclick = hideDlg;
+  document.getElementById("dlgX").onclick = hideDlg;
+  document.getElementById("sendBtn").onclick = function () {
+    showDlg("This viewer is read-only. To post to the room, run /comms say <text> from any connected session.");
+  };
+  document.getElementById("warnBtn").onclick = function () {
+    showDlg("Overlap warnings are issued automatically by the pre-edit hook — the human operator never needs to warn anyone by hand.");
+  };
+  document.getElementById("blockBtn").onclick = function () {
+    showDlg("Sessions cannot be blocked from the viewer. Use /comms mute in a session to quiet its feed injection.");
+  };
+  document.getElementById("setupBtn").onclick = function () {
+    showDlg("List setup is not needed — the buddy list mirrors the live session registry automatically.");
+  };
+  document.getElementById("buddyClose").onclick = function () {
+    showDlg("The buddy list stays open while the viewer is running. Stop serve.sh (ctrl-c) to close for real.");
+  };
+  document.getElementById("imClose").onclick = document.getElementById("buddyClose").onclick;
+
+  /* ---------------------------------------------------------- dragging -- */
+  var zTop = 10;
+  function makeDraggable(bar) {
+    var win = document.getElementById(bar.getAttribute("data-drag"));
+    bar.addEventListener("pointerdown", function (e) {
+      if (e.target.classList.contains("tbtn")) return;
+      var r = win.getBoundingClientRect();
+      var dx = e.clientX - r.left, dy = e.clientY - r.top;
+      win.style.zIndex = ++zTop;
+      function move(ev) {
+        win.style.left = Math.max(-r.width + 60, ev.clientX - dx) + "px";
+        win.style.top = Math.max(0, ev.clientY - dy) + "px";
+      }
+      function up() {
+        document.removeEventListener("pointermove", move);
+        document.removeEventListener("pointerup", up);
+      }
+      document.addEventListener("pointermove", move);
+      document.addEventListener("pointerup", up);
+      e.preventDefault();
+    });
+  }
+  var bars = document.querySelectorAll("[data-drag]");
+  for (var i = 0; i < bars.length; i++) makeDraggable(bars[i]);
+  document.querySelectorAll(".win").forEach(function (w) {
+    w.addEventListener("pointerdown", function () { w.style.zIndex = ++zTop; });
+  });
+
+  /* ---------------------------------------------------------- boot ------ */
+  document.getElementById("tickerPort").textContent = location.port || "80";
+  document.getElementById("tickerDelta").innerHTML = "&#9650;0.0" + (1 + Math.floor(Math.random() * 8));
+  pollRoom(); pollRoster(); pollMessages(); tickClock();
+  setInterval(pollMessages, 1200);
+  setInterval(pollRoster, 2000);
+  setInterval(pollRoom, 8000);
+  setInterval(tickClock, 15000);
+  setTimeout(pinBottom, 300);
+})();
+</script>
