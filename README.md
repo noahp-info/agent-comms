@@ -26,7 +26,7 @@ tiny localhost HTTP server, and only while the viewer page is open.
 ## 60-second quickstart
 
 ```bash
-git clone https://github.com/noahparker/agent-comms.git
+git clone https://github.com/noahp-info/agent-comms.git
 cd agent-comms
 
 # see exactly what would change (prints the settings.json diff, writes nothing)
