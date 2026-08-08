@@ -78,14 +78,16 @@ else
 fi
 
 MERGED="$WORK/settings.merged.json"
+# Per-HOOK idempotency (not per-event): append only the incoming matcher-groups
+# whose command is not already present in that event. A coarse per-event check
+# would skip an entire event once ANY agent-comms hook existed there, so a later
+# version's NEW hook in an already-touched event (e.g. hook-bash-pre landing in
+# PreToolUse next to v2's hook-warn) would never install.
 jq --argjson h "$HOOKS_OBJ" '
   reduce ($h | keys_unsorted[]) as $ev (.;
-    if ((.hooks[$ev]? // [])
-        | map((.hooks? // []) | map(.command? // "")) | flatten
-        | any(contains("scripts/comms.sh")))
-    then .   # this event already has agent-comms installed — leave untouched
-    else .hooks = ((.hooks // {}) + { ($ev): ((.hooks[$ev]? // []) + $h[$ev]) })
-    end)
+    ( [ (.hooks[$ev]? // [])[] | (.hooks? // [])[] | .command? // empty ] ) as $have
+    | ( $h[$ev] | map( select( ( [ (.hooks? // [])[] | .command? // empty ] - $have ) | length > 0 ) ) ) as $new
+    | .hooks = ((.hooks // {}) + { ($ev): ((.hooks[$ev]? // []) + $new) }))
 ' "$CURRENT" > "$MERGED" || die "jq merge failed"
 jq empty "$MERGED" 2>/dev/null || die "internal: merged settings.json failed validation; aborting with no changes"
 
