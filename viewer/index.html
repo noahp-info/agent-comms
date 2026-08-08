@@ -294,8 +294,20 @@
   .imfeed, #feed {
     flex:1; overflow-y:scroll; margin:0 1px; /* scroll (not auto): keep the classic gutter visible even when empty */
     padding:5px 7px; background:#fff;
-    font-family:Arial, Helvetica, sans-serif; font-size:12px; line-height:1.45;
+    font-family:Arial, Helvetica, sans-serif; font-size:var(--feed-fs, 12px); line-height:1.45;
   }
+  /* text-size pop-up (the composer "A▾" Font button) — same era panel as #volPop */
+  #fsPop {
+    position:fixed; z-index:955; display:none; width:150px; background:#d4d0c8;
+    box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #fff,
+                inset -2px -2px #808080, inset 2px 2px #dfdfdf, 2px 2px 6px rgba(0,0,0,.4);
+    padding:6px 8px 8px;
+  }
+  #fsPop .fshdr { font-weight:bold; padding:1px 2px 5px; user-select:none; }
+  #fsPop .fsrow { display:flex; align-items:center; gap:6px; }
+  #fsPop .fsrow .b98 { flex:none; width:26px; font-weight:bold; }
+  #fsPop .fsval { flex:1; text-align:center; font-weight:bold; }
+  #fsPop .fsfoot { display:flex; justify-content:flex-end; padding-top:6px; }
   .imfeed .msg, #feed .msg { margin:1px 0; word-wrap:break-word; }
   .imfeed .sn, #feed .sn { font-weight:bold; }
   .imfeed .ts, #feed .ts { color:#7f7f7f; font-size:10px; }
@@ -501,8 +513,9 @@
     .toolbtn { width:44px; height:40px; }
     button.b98 { min-height:40px; }
     textarea.composer { height:64px; font-size:16px; } /* >=16px: no iOS focus-zoom */
-    #feed, .imfeed { font-size:14px; }
-    #fmtbar, .fmtbar { display:none; }
+    #feed, .imfeed { font-size:var(--feed-fs, 14px); }
+    #fmtbar { display:none; }  /* main-window format bar hidden on mobile... */
+    .imchild .fmtbar { display:flex; }  /* ...but keep it in the IM composer (edit) so Font/size stays reachable */
     .bigbtn.dim { display:none; } /* decorative Expressions/Games yield tap room */
     #buddyAd { height:44px; }
     #dlg { width:92%; left:4%; }
@@ -584,7 +597,7 @@
     </div>
     <div id="feed"><!-- filled by JS --></div>
     <div id="fmtbar">
-      <div class="fbtn" title="Font">A<small>&#9662;</small></div>
+      <div class="fbtn fontbtn" id="fontBtn" title="Text size">A<small>&#9662;</small></div>
       <div class="fbtn" title="Color"><span style="color:#a00000">A</span></div>
       <div class="fsep"></div>
       <div class="fbtn"><b>B</b></div>
@@ -1702,7 +1715,7 @@
       "</div>" +
       "<div class='imfeed'></div>" +
       "<div class='fmtbar'>" +
-        "<div class='fbtn' title='Font'>A<small>&#9662;</small></div>" +
+        "<div class='fbtn fontbtn' title='Text size'>A<small>&#9662;</small></div>" +
         "<div class='fbtn' title='Color'><span style='color:#a00000'>A</span></div>" +
         "<div class='fsep'></div>" +
         "<div class='fbtn'><b>B</b></div><div class='fbtn'><i>I</i></div><div class='fbtn'><u>U</u></div>" +
@@ -1997,6 +2010,74 @@
   $("volMute").onclick = function (e) { e.stopPropagation(); toggleMute(); };
   applyVolumeUI();
 
+  /* ---- feed text-size pop-up (the composer "A▾" Font button) ------------- */
+  var FS_MIN = 11, FS_MAX = 20, FS_DEF = 13;
+  var fontSize = FS_DEF;
+  try {
+    var fsRaw = parseInt(localStorage.getItem("ac_fontsize"), 10);
+    if (!isNaN(fsRaw)) fontSize = Math.max(FS_MIN, Math.min(FS_MAX, fsRaw));
+  } catch (e) {}
+  function applyFontSize(persist) {
+    document.documentElement.style.setProperty("--feed-fs", fontSize + "px");
+    var v = $("fsVal"); if (v) v.textContent = fontSize + "px";
+    if (persist !== false) { try { localStorage.setItem("ac_fontsize", String(fontSize)); } catch (e) {} }
+  }
+  function setFontSize(px) {
+    fontSize = Math.max(FS_MIN, Math.min(FS_MAX, px));
+    applyFontSize(true);
+  }
+  applyFontSize(false); /* apply stored size on load without re-persisting */
+
+  var fsPop = document.createElement("div");
+  fsPop.id = "fsPop";
+  fsPop.innerHTML =
+    "<div class='fshdr'>Text size</div>" +
+    "<div class='fsrow'>" +
+      "<button class='b98' id='fsDown' title='Smaller'>A&#8722;</button>" +
+      "<span class='fsval' id='fsVal'>13px</span>" +
+      "<button class='b98' id='fsUp' title='Larger'>A+</button>" +
+    "</div>" +
+    "<div class='fsfoot'><button class='b98' id='fsReset'>Reset</button></div>";
+  document.body.appendChild(fsPop);
+  var fsAnchor = null, fsPopOpen = false;
+  function closeFsPop() {
+    fsPop.style.display = "none";
+    fsPopOpen = false;
+    document.removeEventListener("click", fsPopClickAway, true);
+  }
+  function fsPopClickAway(e) {
+    if (fsPop.contains(e.target) || (fsAnchor && fsAnchor.contains(e.target))) return;
+    closeFsPop();
+  }
+  function openFsPop(anchor) {
+    fsAnchor = anchor;
+    applyFontSize(false);
+    fsPop.style.display = "block";
+    fsPop.style.zIndex = ++zTop + 900;
+    var r = anchor.getBoundingClientRect();
+    var pw = fsPop.offsetWidth, ph = fsPop.offsetHeight, ww = window.innerWidth;
+    var left = Math.max(4, Math.min(r.left, ww - pw - 4));
+    var top = r.top - ph - 4;
+    if (top < 4) top = r.bottom + 4;
+    fsPop.style.left = left + "px";
+    fsPop.style.top = top + "px";
+    fsPopOpen = true;
+    setTimeout(function () { document.addEventListener("click", fsPopClickAway, true); }, 0);
+  }
+  /* delegate: every ".fontbtn" (main #fmtbar + each IM child .fmtbar) toggles it */
+  document.addEventListener("click", function (e) {
+    var btn = e.target;
+    while (btn && btn !== document.body && !(btn.classList && btn.classList.contains("fontbtn"))) btn = btn.parentNode;
+    if (!btn || btn === document.body) return;
+    e.stopPropagation();
+    if (fsPopOpen && fsAnchor === btn) { closeFsPop(); return; }
+    if (fsPopOpen) closeFsPop();
+    openFsPop(btn);
+  }, true);
+  $("fsDown").onclick = function (e) { e.stopPropagation(); setFontSize(fontSize - 1); };
+  $("fsUp").onclick = function (e) { e.stopPropagation(); setFontSize(fontSize + 1); };
+  $("fsReset").onclick = function (e) { e.stopPropagation(); setFontSize(FS_DEF); };
+
   $("buddyClose").onclick = function () {
     showDlg("The buddy list stays open while the viewer is running. Stop serve.sh (ctrl-c) or run /comms kill to close for real.");
   };
@@ -2048,6 +2129,7 @@
     if (e.key === "Escape") {
       if (menuOpen) { closeMenu(); return; }
       if (volPopOpen) { closeVolPop(); return; }
+      if (fsPopOpen) { closeFsPop(); return; }
       hideDlg();
       $("infoWin").style.display = "none";
       $("setupWin").style.display = "none";
