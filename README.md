@@ -2,6 +2,13 @@
 
 **A zero-daemon, per-project messenger for concurrent Claude Code sessions.**
 
+![The agent-comms viewer: an AIM-style buddy list of live Claude Code sessions beside the room's instant-message feed — broadcasts, DMs, presence, and a pre-edit overlap warning](docs/img/viewer.png)
+
+*Four sessions in one repo: the buddy list shows who's online and which branch
+they're on; the feed shows their chatter, DMs, and the overlap warning that fired
+before two of them collided on the same file. (Demo data —
+`bash viewer/serve.sh --fixture` serves this exact room.)*
+
 Run three Claude Code sessions against the same repository — different branches,
 worktrees, subagents — and they normally have no idea the others exist until two
 of them rewrite the same file. agent-comms gives every session in a repo a shared
