@@ -66,11 +66,22 @@ WARN_MAX_PATHS_SHOWN=3       # overlapping paths named per other session in a wa
 WARN_CONTENT_BYTES=1500      # warn content budget so the banner-wrapped total stays <= 2000 bytes
 WARN_LINE_BYTES=256          # per-session warning line clamp (bytes)
 OVERLAP_FILES_MAX=10         # overlap feed record files[] cap
+DEPLOY_OPEN_WIN_MS=1800000   # 30m  a deploy `start` older than this is not "open"
+DEPLOY_WARN_DEDUP_MS=300000  # 5m   at most one concurrent-deploy warning per (target, other_sid)
+DEPLOY_CMD_MAX=200           # deploy record `cmd` clamp (chars)
 
 # Globals set by room resolution
 ROOM_KEY=""
 REPO_ROOT=""
 RD=""
+
+# Deploy detection scratch (set by parse_bash_payload / deploy_match; see v3)
+P_CMD=""
+D_ACTION=""
+D_TARGET=""
+D_TARGET_RAW=""
+D_CWD=""
+ENVPREFIX=""
 
 # Lazily loaded registry snapshot
 REGISTRY_LOADED=0
@@ -684,6 +695,337 @@ EOF
           "$RD/steer/$sid.jsonl" "$RD/steer/room-cursor-$sid" 2>/dev/null
   done
   validate_viewer
+  gc_deploys
+  return 0
+}
+
+# =============================================================================
+# v3 deploy detection (SPEC "v3 — Deploy/merge coordination")
+# =============================================================================
+# Two Bash hooks (hook-bash-pre / hook-bash-post) learn about merges, pushes,
+# PR merges, terraform/tofu applies and deploy scripts — which run through Bash
+# and were invisible to v1/v2 — and warn a session about to deploy to a target
+# another live session is mid-deploy on. Advisory only; NEVER denies.
+#
+# The common path is the hottest hook in the system (PreToolUse Bash fires on
+# EVERY shell command), so the fast-reject is a pure-bash substring screen on
+# the raw payload with ZERO forks and ZERO room I/O — only a command that could
+# plausibly be a deploy ever forks jq or touches room state.
+
+lc() { # $1 -> lowercased (single tr fork; only on the matched path)
+  printf '%s' "$1" | tr 'A-Z' 'a-z'
+}
+
+# Pure-bash fast-reject screen (SPEC: "a few string tests, ZERO room I/O").
+# rc 0 = the command *might* be a deploy (contains a deploy keyword); rc 1 =
+# definitely not — the overwhelmingly common case, decided with no forks.
+deploy_screen() { # $1 raw payload (or command)
+  case "$1" in
+    *push*|*merge*|*apply*|*deploy*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# The repo's default branch (best-effort; for `gh pr merge` with no --base).
+# Reads origin/HEAD directly (no git fork); falls back to "main".
+repo_default_branch() { # $1 cwd
+  local co gitdir line ref=""
+  find_checkout_root_var "$1" || { printf 'main\n'; return 0; }
+  co=$CO_ROOT
+  if [ -d "$co/.git" ]; then
+    gitdir="$co/.git"
+  elif [ -f "$co/.git" ]; then
+    line=""
+    IFS= read -r line < "$co/.git" 2>/dev/null || true
+    case "$line" in
+      gitdir:*) gitdir=${line#gitdir:}; gitdir=${gitdir# }
+                case "$gitdir" in /*) ;; *) gitdir="$co/$gitdir" ;; esac ;;
+      *) printf 'main\n'; return 0 ;;
+    esac
+  else
+    printf 'main\n'; return 0
+  fi
+  if [ -f "$gitdir/refs/remotes/origin/HEAD" ]; then
+    line=""
+    IFS= read -r line < "$gitdir/refs/remotes/origin/HEAD" 2>/dev/null || true
+    case "$line" in "ref: refs/remotes/origin/"*) ref=${line#ref: refs/remotes/origin/} ;; esac
+  fi
+  [ -n "$ref" ] || ref=main
+  printf '%s\n' "$ref"
+}
+
+# Per-command matchers. Each receives the segment's tokens as "$@" (already
+# split with globbing OFF by match_deploy_segment) and sets D_ACTION /
+# D_TARGET_RAW on a match. Current-branch lookups use D_CWD (set by caller).
+
+_match_git() {
+  shift                                     # drop "git"
+  # skip git global options (some take an argument) until the subcommand
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -C|-c|--git-dir|--work-tree|--namespace|--exec-path) shift 2 2>/dev/null || shift ;;
+      -*) shift ;;
+      *) break ;;
+    esac
+  done
+  local sub=${1:-} a pos="" n=0 first="" last="" br=""
+  case "$sub" in
+    push)
+      shift
+      for a in "$@"; do
+        case "$a" in -*) ;; *) pos="$pos $a"; n=$((n + 1)); [ -n "$first" ] || first="$a"; last="$a" ;; esac
+      done
+      if [ "$n" -eq 0 ]; then
+        read_branch_var "$D_CWD"; br=$BRANCH_VAL
+      elif [ "$n" -eq 1 ]; then
+        case "$first" in
+          origin|upstream|github|gh|remote) read_branch_var "$D_CWD"; br=$BRANCH_VAL ;;
+          *) br=$first ;;
+        esac
+      else
+        br=$last
+      fi
+      case "$br" in *:*) br=${br##*:} ;; esac    # refspec src:dst -> dst
+      br=${br#refs/heads/}
+      [ -n "$br" ] || { read_branch_var "$D_CWD"; br=$BRANCH_VAL; }
+      D_ACTION=push; D_TARGET_RAW=$br; return 0 ;;
+    merge)
+      read_branch_var "$D_CWD"                 # target = branch merged INTO
+      D_ACTION=merge; D_TARGET_RAW=$BRANCH_VAL; return 0 ;;
+  esac
+  return 1
+}
+
+_match_gh() {
+  shift                                     # drop "gh"
+  [ "${1:-}" = pr ] || return 1
+  shift
+  [ "${1:-}" = merge ] || return 1
+  shift
+  local a prev="" base=""
+  for a in "$@"; do
+    case "$a" in
+      --base=*) base=${a#--base=} ;;
+      -B=*)     base=${a#-B=} ;;
+    esac
+    case "$prev" in --base|-B) base=$a ;; esac
+    prev=$a
+  done
+  [ -n "$base" ] || base=$(repo_default_branch "$D_CWD")
+  [ -n "$base" ] || base=main
+  D_ACTION=pr-merge; D_TARGET_RAW=$base; return 0
+}
+
+_match_tf() {
+  shift                                     # drop terraform/tofu
+  local a prev="" has=0 varfile="" chdir="" hint probe
+  for a in "$@"; do
+    [ "$a" = apply ] && has=1
+    case "$a" in
+      -var-file=*|--var-file=*) varfile=${a#*=} ;;
+      -chdir=*)                 chdir=${a#*=} ;;
+    esac
+    case "$prev" in
+      -var-file|--var-file) varfile=$a ;;
+      -chdir)               chdir=$a ;;
+    esac
+    prev=$a
+  done
+  [ "$has" = 1 ] || return 1
+  if [ -n "$varfile" ]; then
+    hint=${varfile##*/}; hint=${hint%.tfvars}
+  elif [ -n "$chdir" ]; then
+    chdir=${chdir%/}; hint=${chdir##*/}
+  else
+    hint=${D_CWD##*/}
+  fi
+  probe=$(lc "$varfile $chdir $ENVPREFIX $hint")
+  case "$probe" in
+    *prod*) D_TARGET_RAW="prod" ;;          # a var-file/profile/dir says prod
+    *)      D_TARGET_RAW="terraform:$hint" ;;
+  esac
+  D_ACTION=apply; return 0
+}
+
+_match_pkg() {
+  local mgr=$1; shift                       # npm|yarn|pnpm
+  [ "${1:-}" = run ] && shift
+  case "${1:-}" in
+    deploy*) D_ACTION=script; D_TARGET_RAW=$1; return 0 ;;
+  esac
+  return 1
+}
+
+_match_make() {
+  shift                                     # drop "make"
+  local a
+  for a in "$@"; do
+    case "$a" in
+      -*|*=*) ;;                            # skip flags / make var overrides
+      deploy*) D_ACTION=script; D_TARGET_RAW=$a; return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# Match a single command segment. Tokenizes with globbing OFF (so a token like
+# `scripts/deploy*` is never expanded against the cwd), strips leading env
+# assignments / benign prefixes (remembered in ENVPREFIX for the prod probe),
+# then dispatches by the leading command word. Sets D_ACTION/D_TARGET_RAW.
+match_deploy_segment() { # $1 segment  (uses D_CWD)
+  local seg="$1" had_f=0
+  case $- in *f*) had_f=1 ;; esac
+  set -f
+  set -- $seg
+  [ "$had_f" = 1 ] || set +f
+  [ $# -gt 0 ] || return 1
+  ENVPREFIX=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -*|/*) break ;;
+      *=*)   ENVPREFIX="$ENVPREFIX $1"; shift ;;
+      env|sudo|nice|command|builtin|exec|time) shift ;;
+      *) break ;;
+    esac
+  done
+  [ $# -gt 0 ] || return 1
+  case "$1" in
+    git)             _match_git "$@" ;;
+    gh)              _match_gh "$@" ;;
+    terraform|tofu)  _match_tf "$@" ;;
+    npm|yarn|pnpm)   _match_pkg "$@" ;;
+    make)            _match_make "$@" ;;
+    scripts/deploy*|./deploy*) D_ACTION=script; D_TARGET_RAW="$1"; return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Trim + lowercase a raw target (SPEC "Target is normalized (trim, lowercase)").
+normalize_target() { # $1 raw
+  local s="$1"
+  s=${s#"${s%%[![:space:]]*}"}
+  s=${s%"${s##*[![:space:]]}"}
+  lc "$s"
+}
+
+target_hash() { # $1 normalized target -> 8 hex chars for the marker filename
+  printf '%s' "$1" | shasum -a 256 2>/dev/null | cut -c1-8
+}
+
+# Scan a command for the deploy allowlist (SPEC "Deploy allowlist + target
+# extraction"). Splits &&/||/;/| and newlines into segments and matches each.
+# On the first match sets D_ACTION / D_TARGET (normalized) and returns 0.
+deploy_match() { # $1 command  $2 cwd
+  D_CWD=$2
+  D_ACTION=""; D_TARGET=""; D_TARGET_RAW=""
+  local s=$1 seg
+  s=${s//&&/$NL}; s=${s//||/$NL}; s=${s//;/$NL}; s=${s//|/$NL}; s=${s//&/$NL}
+  while IFS= read -r seg; do
+    [ -n "$seg" ] || continue
+    if match_deploy_segment "$seg"; then
+      D_TARGET=$(normalize_target "$D_TARGET_RAW")
+      [ -n "$D_TARGET" ] || D_TARGET="unknown"
+      return 0
+    fi
+  done <<EOF
+$s
+EOF
+  return 1
+}
+
+# Append ONE deploy record (SPEC "deploy message schema") to BOTH the feed
+# (history/viewer) and the per-target in-progress marker (coordination index).
+emit_deploy() { # $1 phase(start|end)  $2 marker path
+  local phase="$1" marker="$2" name branch wt pid line
+  name=$(session_name "$P_SID")
+  read_branch_var "$P_CWD"; branch=$BRANCH_VAL
+  find_checkout_root_var "$P_CWD" || CO_ROOT=""
+  wt=$CO_ROOT; [ -n "$wt" ] || wt=${REPO_ROOT:-$P_CWD}
+  pid=$(pid_for_sid "$P_SID" 2>/dev/null) || pid=""
+  case "$pid" in ''|*[!0-9]*) pid=${PPID:-0} ;; esac
+  line=$(jq -nc --argjson ts "$NOW_MS" --arg room "$ROOM_KEY" --arg sid "$P_SID" \
+    --arg name "$name" --argjson pid "$pid" --arg branch "$branch" --arg wt "$wt" \
+    --arg action "$D_ACTION" --arg target "$D_TARGET" --arg phase "$phase" \
+    --argjson clamp "$DEPLOY_CMD_MAX" --arg cmd "$P_CMD" '
+      {v:1, ts:$ts, room:$room, session_id:$sid, name:$name, pid:$pid,
+       branch:$branch, worktree:$wt, kind:"deploy", action:$action,
+       target:$target, phase:$phase, cmd:($cmd | .[0:$clamp])}' 2>/dev/null) || return 0
+  [ -n "$line" ] || return 0
+  printf '%s\n' "$line" >> "$RD/messages.jsonl" 2>/dev/null || true
+  printf '%s\n' "$line" >> "$marker" 2>/dev/null || true
+  return 0
+}
+
+# Per-target open-start scan of a marker: the newest record per session is an
+# OPEN deploy iff its phase is `start` and it is younger than 30 min. Emits
+# `sid<US>ts<US>action<US>name` for every session OTHER than $1.
+deploy_open_others() { # $1 my sid  $2 marker path
+  [ -f "$2" ] || return 0
+  jq -Rn --arg me "$1" --argjson now "$NOW_MS" --argjson win "$DEPLOY_OPEN_WIN_MS" -r '
+    [inputs | fromjson? // empty | select((.kind // "") == "deploy")]
+    | group_by(.session_id) | map(max_by(.ts)) | .[]
+    | select((.session_id // "") != $me)
+    | select((.phase // "") == "start")
+    | select(((.ts // 0) | tonumber) as $t | ($now - $t) < $win)
+    | [ (.session_id // ""), ((.ts // 0) | tostring), (.action // "deploy"), (.name // "") ]
+    | map(explode | map(if . < 32 then 32 else . end) | implode) | join("\u001f")' \
+    "$2" 2>/dev/null
+}
+
+# All OPEN deploys in the room (for status/who "deploying" surfacing).
+# Emits: sid \t action \t target \t ts   (one line per open start).
+open_deploys_tsv() {
+  [ -d "$RD/deploys" ] || return 0
+  local m
+  for m in "$RD"/deploys/*.jsonl; do
+    [ -e "$m" ] || continue
+    jq -Rn --argjson now "$NOW_MS" --argjson win "$DEPLOY_OPEN_WIN_MS" -r '
+      [inputs | fromjson? // empty | select((.kind // "") == "deploy")]
+      | group_by(.session_id) | map(max_by(.ts)) | .[]
+      | select((.phase // "") == "start")
+      | select(((.ts // 0) | tonumber) as $t | ($now - $t) < $win)
+      | [ (.session_id // ""), (.action // "deploy"), (.target // ""), ((.ts // 0) | tostring) ]
+      | @tsv' "$m" 2>/dev/null
+  done
+}
+
+# GC deploy markers the same way as touches (SPEC: drop ended / >30-min-old /
+# dead-session starts). Each marker is rewritten to the currently-open starts
+# only (newest-per-sid == start, < 30 min, session live); empty markers are
+# removed. Stale warn-dedup ledgers are pruned too.
+gc_deploys() {
+  [ -d "$RD/deploys" ] || return 0
+  local live_json m tmp wf
+  live_json=$(live_roster | cut -f1 | jq -Rsc 'split("\n") | map(select(length > 0))' 2>/dev/null) || live_json='[]'
+  [ -n "$live_json" ] || live_json='[]'
+  for m in "$RD"/deploys/*.jsonl; do
+    [ -e "$m" ] || continue
+    tmp=$(mktemp "${TMPDIR:-/tmp}/comms-deploy.XXXXXX" 2>/dev/null) || continue
+    jq -Rn -c --argjson now "$NOW_MS" --argjson win "$DEPLOY_OPEN_WIN_MS" --argjson live "$live_json" '
+      $live as $ls
+      | [inputs | fromjson? // empty | select((.kind // "") == "deploy")]
+      | group_by(.session_id) | map(max_by(.ts))
+      | map(select((.phase // "") == "start"
+          and (((.ts // 0) | tonumber) as $t | ($now - $t) < $win)
+          and (($ls | index(.session_id // "")) != null)))
+      | .[]' "$m" > "$tmp" 2>/dev/null
+    if [ -s "$tmp" ]; then
+      mv -f "$tmp" "$m" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+    else
+      rm -f "$tmp" 2>/dev/null; rm -f "$m" 2>/dev/null
+    fi
+  done
+  for wf in "$RD"/deploys/warned-*.tsv; do
+    [ -e "$wf" ] || continue
+    tmp=$(mktemp "${TMPDIR:-/tmp}/comms-dwarn.XXXXXX" 2>/dev/null) || continue
+    awk -F '\t' -v now="$NOW_MS" -v w="$DEPLOY_WARN_DEDUP_MS" \
+      '$1 != "" && $1 !~ /[^0-9]/ && (now - $1) < w' "$wf" 2>/dev/null > "$tmp"
+    if [ -s "$tmp" ]; then
+      mv -f "$tmp" "$wf" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+    else
+      rm -f "$tmp" "$wf" 2>/dev/null
+    fi
+  done
   return 0
 }
 
@@ -707,6 +1049,23 @@ $row
 EOF
   [ -n "$P_CWD" ] || P_CWD=$PWD
   [ -n "$P_STOP" ] || P_STOP="false"
+  return 0
+}
+
+# Bash-hook payload parse (v3): session_id, cwd, and the raw command string.
+# The command is captured on its OWN jq pass so multi-line commands keep their
+# newlines (segment structure matters to deploy_match) — only ever reached
+# after the pure-bash fast-reject screen has already passed.
+parse_bash_payload() {
+  local row=""
+  row=$(printf '%s' "$PAYLOAD" | jq -r '[(.session_id // ""), (.cwd // "")]
+    | map(explode | map(if . < 32 then 32 else . end) | implode) | join("\u001f")' 2>/dev/null) || row=""
+  P_SID=""; P_CWD=""
+  IFS="$US" read -r P_SID P_CWD <<EOF
+$row
+EOF
+  [ -n "$P_CWD" ] || P_CWD=$PWD
+  P_CMD=$(printf '%s' "$PAYLOAD" | jq -r '.tool_input.command // ""' 2>/dev/null) || P_CMD=""
   return 0
 }
 
@@ -1441,6 +1800,98 @@ hookfn_leave() {
   exit 0
 }
 
+# hook-bash-pre (PreToolUse Bash, sync). The FAST-REJECT common path is pure
+# bash on the raw payload — ZERO forks, ZERO room I/O — since this fires on
+# EVERY shell command. Only a plausible-deploy command ever forks jq, resolves
+# a room, or writes state. On a real deploy: (1) record a `deploy` start (feed
+# + per-target marker); (2) if another LIVE session has an OPEN start (< 30
+# min) on the SAME target, emit a banner-wrapped advisory naming it (deduped
+# one per (target, other-sid) per 5 min). NEVER denies.
+hookfn_bash_pre() {
+  deploy_screen "$PAYLOAD" || exit 0            # fast-reject: no forks, no I/O
+  parse_bash_payload
+  [ -n "$P_CMD" ] || exit 0
+  deploy_match "$P_CMD" "$P_CWD" || exit 0      # precise allowlist match
+  [ -n "$P_SID" ] || exit 0
+  resolve_room "$P_CWD" hot || exit 0
+  ensure_room || exit 0
+  # quiet flags: stealth-paused session or room-quiet -> no record, no warning
+  [ -f "$RD/paused" ] && exit 0
+  [ -f "$RD/pause-$P_SID" ] && exit 0
+  mkdir -p "$RD/deploys" 2>/dev/null || exit 0
+  local hash marker others
+  hash=$(target_hash "$D_TARGET")
+  marker="$RD/deploys/$hash.jsonl"
+  # scan OTHER sessions' open starts BEFORE recording ours (self is excluded)
+  others=$(deploy_open_others "$P_SID" "$marker")
+  # record our start (feed + marker) — happens even when muted (mute only
+  # suppresses what THIS session receives, not what it announces)
+  emit_deploy start "$marker"
+  [ -n "$others" ] || exit 0
+  [ -f "$RD/muted-$P_SID" ] && exit 0           # muted: no incoming warning
+  # keep only OTHER sessions that are LIVE, and dedup per (target, other-sid)
+  local live_sids wf="$RD/deploys/warned-$P_SID.tsv"
+  live_sids=$(live_roster | cut -f1)
+  local osid ots oaction oname age wbody="" wsids="" dedup
+  while IFS="$US" read -r osid ots oaction oname; do
+    [ -n "$osid" ] || continue
+    case "
+$live_sids
+" in *"
+$osid
+"*) ;; *) continue ;; esac
+    dedup=0
+    if [ -f "$wf" ]; then
+      dedup=$(TP="$D_TARGET" OS="$osid" awk -F '\t' -v now="$NOW_MS" -v w="$DEPLOY_WARN_DEDUP_MS" '
+        $2 == ENVIRON["TP"] && $3 == ENVIRON["OS"] && $1 != "" && $1 !~ /[^0-9]/ && (now - $1) < w { f = 1 }
+        END { print f + 0 }' "$wf" 2>/dev/null) || dedup=0
+    fi
+    [ "$dedup" = 1 ] && continue
+    case "$ots" in ''|*[!0-9]*) ots=$NOW_MS ;; esac
+    age=$(( (NOW_MS - ots) / 60000 ))
+    [ -n "$oname" ] || oname="sid:${osid:0:8}"
+    wbody="$wbody$NL  - session \"$oname\" (${osid:0:8}) is mid-$oaction on \"$D_TARGET\" — started ${age}m ago"
+    wsids="$wsids $osid"
+  done <<EOF
+$others
+EOF
+  [ -n "$wbody" ] || exit 0
+  # record the dedup ledger for every session we are warning about
+  for osid in $wsids; do
+    printf '%s\t%s\t%s\n' "$NOW_MS" "$D_TARGET" "$osid" >> "$wf" 2>/dev/null
+  done
+  local content ctx
+  content="Concurrent deploy — you are about to $D_ACTION \"$D_TARGET\", but another live session is mid-deploy on the same target:$wbody
+This is ADVISORY (agent-comms does not block): coordinate to avoid a deploy race or state-lock, or raise it with the human operator."
+  ctx=$(banner_wrap "$content")
+  jq -nc --arg ctx "$ctx" \
+    '{hookSpecificOutput:{hookEventName:"PreToolUse", additionalContext:$ctx}}' 2>/dev/null
+  notify_send "agent-comms: concurrent deploy on $D_TARGET (room $ROOM_KEY)"
+  exit 0
+}
+
+# hook-bash-post (PostToolUse Bash, async). Same parse/match; on a deploy match
+# append a `deploy` end record closing this session's open start for that
+# target. The Bash tool blocks until the command finishes, so start->end
+# brackets the real in-progress window. No stdout.
+hookfn_bash_post() {
+  deploy_screen "$PAYLOAD" || exit 0
+  parse_bash_payload
+  [ -n "$P_CMD" ] || exit 0
+  deploy_match "$P_CMD" "$P_CWD" || exit 0
+  [ -n "$P_SID" ] || exit 0
+  resolve_room "$P_CWD" hot || exit 0
+  ensure_room || exit 0
+  [ -f "$RD/paused" ] && exit 0
+  [ -f "$RD/pause-$P_SID" ] && exit 0
+  mkdir -p "$RD/deploys" 2>/dev/null || exit 0
+  local hash marker
+  hash=$(target_hash "$D_TARGET")
+  marker="$RD/deploys/$hash.jsonl"
+  emit_deploy end "$marker"
+  exit 0
+}
+
 # =============================================================================
 # user verbs (exit 1 allowed on user error)
 # =============================================================================
@@ -1503,10 +1954,13 @@ unread_count() { # $1 sid -> count of others' messages past this sid's cursor
 }
 
 print_roster() { # $1 = sid to mark as "(you)" (may be empty)
-  local out
-  out=$(live_roster | SQ="${1:-}" awk -F '\t' '{
+  local out open_sids
+  # sids with an OPEN deploy (SPEC v3: shown as "deploying" in the roster)
+  open_sids=$(open_deploys_tsv | cut -f1 | tr '\n' ' ')
+  out=$(live_roster | SQ="${1:-}" OPEN=" $open_sids " awk -F '\t' '{
     mark = ($1 == ENVIRON["SQ"] && ENVIRON["SQ"] != "") ? "  (you)" : ""
-    printf "  - %-20s branch:%-24s %s%s\n", $3, $5, ($4 == "" ? "?" : $4), mark
+    dep = index(ENVIRON["OPEN"], " " $1 " ") ? "  [deploying]" : ""
+    printf "  - %-20s branch:%-24s %s%s%s\n", $3, $5, ($4 == "" ? "?" : $4), mark, dep
   }')
   if [ -n "$out" ]; then
     printf '%s\n' "$out"
@@ -1543,6 +1997,15 @@ v_status() {
   else
     printf '  (none)\n'
   fi
+  printf 'in-progress deploys:\n'
+  local deploys
+  deploys=$(open_deploys_tsv | awk -F '\t' -v now="$NOW_MS" '
+    { printf "  - %s on %s (started %dm ago)\n", $2, $3, (now - $4) / 60000 }') || deploys=""
+  if [ -n "$deploys" ]; then
+    printf '%s\n' "$deploys"
+  else
+    printf '  (none)\n'
+  fi
   exit 0
 }
 
@@ -1560,13 +2023,14 @@ v_log() {
   case "$n" in ''|*[!0-9]*) echo "usage: comms.sh log [n]" >&2; exit 1 ;; esac
   local mf="$RD/messages.jsonl"
   [ -f "$mf" ] || exit 0
-  local fmt ts name kind to files text hh disp
+  local fmt ts name kind to files text action target phase hh disp
   fmt=$(tail -n "$n" "$mf" | jq -Rr 'fromjson? // empty | [
       ((.ts // 0)|tostring), (.name // "?"), (.kind // ""), (.to // ""),
-      ((.files // []) | join(", ")), (.text // "")
+      ((.files // []) | join(", ")), (.text // ""),
+      (.action // ""), (.target // ""), (.phase // "")
     ] | map(explode | map(if . < 32 then 32 else . end) | implode) | join("\u001f")' 2>/dev/null) || fmt=""
   [ -n "$fmt" ] || exit 0
-  while IFS="$US" read -r ts name kind to files text; do
+  while IFS="$US" read -r ts name kind to files text action target phase; do
     [ -n "$kind" ] || continue
     case "$ts" in ''|*[!0-9]*) ts=$NOW_MS ;; esac
     hh=$(hhmm_of_ms "$ts")
@@ -1577,6 +2041,7 @@ v_log() {
       dm)      disp="[dm to ${to:0:8}] $text" ;;
       status)  disp="[status] $text" ;;
       overlap) disp="[overlap] $text${files:+ ($files)}" ;;
+      deploy)  disp="[deploy ${action}${phase:+/$phase}] ${target}" ;;
       steer)   if [ -n "$to" ]; then disp="[operator steer to ${to:0:8}] $text"
                else disp="[operator steer to room] $text"; fi ;;
       *)       disp="$text${files:+ [files: $files]}" ;;
@@ -1901,6 +2366,10 @@ hook subcommands (stdin = hook JSON payload; always exit 0, silent on failure):
   hook-leave     SessionEnd: leave the room, gc
   hook-stop      Stop: deliver pending operator steers (decision:block), else post
                  a deduped "at a stopping point — awaiting input" status
+  hook-bash-pre  PreToolUse Bash: on a deploy command (push/merge/pr-merge/apply/
+                 script) record a deploy start and warn if another live session
+                 is mid-deploy on the same target (advisory; never blocks)
+  hook-bash-post PostToolUse Bash: on a deploy command record the deploy end
 
 user verbs:
   status                     room, me, roster, touches, unread, flags
@@ -1959,6 +2428,8 @@ main() {
     hook-join)   run_hook hookfn_join ;;
     hook-leave)  run_hook hookfn_leave ;;
     hook-stop)   run_hook hookfn_stop ;;
+    hook-bash-pre)  run_hook hookfn_bash_pre ;;
+    hook-bash-post) run_hook hookfn_bash_post ;;
     status)      v_status "$@" ;;
     who)         v_who "$@" ;;
     log)         v_log "$@" ;;

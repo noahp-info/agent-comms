@@ -62,6 +62,7 @@ SESSIONS_DIR = os.environ["AC_SESSIONS_DIR"]
 NAMES_FILE = os.environ["AC_NAMES_FILE"]
 HTML_FILE = os.environ["AC_HTML"]
 REQ_PORT = os.environ.get("AC_PORT", "")
+FIXTURE = os.environ.get("AC_FIXTURE") == "1"
 NO_OPEN = os.environ.get("AC_NO_OPEN") == "1"
 COMMS_SH = os.environ.get("AC_COMMS_SH", "")
 
@@ -689,10 +690,14 @@ class Handler(BaseHTTPRequestHandler):
 # ------------------------------------------------------------------- main ----
 
 def bind():
+    # Fixture servers (tests, judges) probe a HIGH range so they never collide
+    # with or get pkill'd alongside a live resident viewer on 7787-7796 (a
+    # concurrent build wave once briefly 502'd the operator's phone this way).
+    lo, hi = (8790, 8890) if FIXTURE else (7787, 7797)
     if REQ_PORT:
         candidates = [int(REQ_PORT)]
     else:
-        candidates = list(range(7787, 7797))
+        candidates = list(range(lo, hi))
     for port in candidates:
         try:
             return ThreadingHTTPServer(("127.0.0.1", port), Handler), port
@@ -701,7 +706,7 @@ def bind():
     if REQ_PORT:
         sys.stderr.write("serve.sh: port %s is busy\n" % REQ_PORT)
     else:
-        sys.stderr.write("serve.sh: no free port in 7787-7796\n")
+        sys.stderr.write("serve.sh: no free port in %d-%d\n" % (lo, hi - 1))
     sys.exit(1)
 
 

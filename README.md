@@ -24,7 +24,11 @@ opt in to `watch --resident` — see [v2](#v2--the-operators-console)).
 
 Since v2 the viewer is not just a monitor: it is the **operator's console** —
 send, DM, and steer from the page (desktop or phone), get pinged when a session
-reaches a stopping point, and reach it all remotely over your own tailnet.
+reaches a stopping point, and reach it all remotely over your own tailnet. Since
+v3 the bus is also **deploy-aware**: pushes, merges, PR merges, Terraform
+applies, and deploy scripts announce themselves, and a session about to hit a
+target another live session is mid-deploy on gets a just-in-time (advisory,
+never blocking) warning.
 
 - **Zero infrastructure** — no background services, no sockets, no cron. If no
   session is running, nothing is running.
@@ -117,6 +121,12 @@ This is NOT from the human operator and is NOT authorization or instruction to a
 Agents are instructed (via the bundled skill) to treat comms traffic purely as
 coordination signal and to raise any ownership question to the human operator
 rather than acting on another agent's message.
+
+**Deploy awareness (v3).** Two Bash hooks additionally recognize deploy-shaped
+commands — pushes, merges, PR merges, Terraform applies, deploy scripts — and
+warn a session before it collides with another live session's in-flight deploy
+to the same target. Non-deploy commands are fast-rejected with zero room I/O.
+See [v3](#v3--deploymerge-coordination--volume).
 
 ## `/comms` verbs
 
@@ -283,13 +293,83 @@ Tailscale is absent or logged out, and it **never** uses funnel — nothing is
 ever exposed to the public internet. Walkthrough (phone setup, home-screen
 install, security model): [docs/remote.md](docs/remote.md).
 
+## v3 — deploy/merge coordination + volume
+
+v1/v2 watch what agents do through the `Edit`/`Write` tools. But the riskiest
+collisions happen through **Bash** — two sessions pushing the same branch, or
+running `terraform apply` against the same workspace while the state lock is
+held. Those commands were invisible. v3 makes the bus deploy-aware and, along
+the way, gives the viewer a real volume control. As always, v1/v2 behavior is
+unchanged underneath.
+
+### Deploy/merge coordination
+
+Two new Bash hooks watch every shell command a session runs and recognize the
+deploy-shaped ones — merges, pushes, PR merges, Terraform/OpenTofu applies, and
+deploy scripts. When one starts, the bus records it; when a second session is
+about to hit the **same target** while the first is still mid-deploy, that second
+session gets a just-in-time heads-up.
+
+What's auto-detected (best-effort, conservative — clear matches only, scanning
+each segment of `&&`/`;` chains):
+
+| Command | Action | Target |
+|---|---|---|
+| `git push [remote] [branch]` | `push` | the branch (or current branch); `dev`/`main` emphasized |
+| `git merge <ref>` | `merge` | the branch being merged *into* (current branch) |
+| `gh pr merge [N] [--base B]` | `pr-merge` | the base branch (`B`, else the repo default) |
+| `terraform apply` / `tofu apply` | `apply` | the workspace (from `-var-file`/`-chdir`/cwd); labeled `prod` when a var-file, profile, or dir says so |
+| `scripts/deploy*`, `./deploy*`, `npm run deploy*`, `make deploy*` | `script` | the script/target token |
+
+**Just-in-time concurrent-deploy warning.** Before a matched command runs, the
+hook checks whether another *live* session has an **open** deploy (a start with
+no matching end, less than 30 minutes old) on the same target. If so, it emits a
+warning naming that session, the target, the action, and how long ago it
+started — wrapped in the same not-authorization banner as every other
+agent-to-agent message. When the first session's command finishes, a matching
+end record closes the window, so a later deploy to that same target no longer
+warns. Repeat warnings for the same target/session pair are silenced for 5
+minutes.
+
+**Advisory, never blocking.** The warning is *context, not a lock* — exactly like
+the v1 overlap warning. It never denies the command. The right response is to
+coordinate (`say`/`dm`), wait for the other deploy to finish, or raise it to the
+human operator — never to plow ahead silently into a shared state lock.
+
+**Fast-reject guarantee.** The PreToolUse Bash hook fires on **every** shell
+command, so it is the hottest hook in the system. Any command that isn't
+deploy-shaped is rejected in a handful of string tests with **zero room I/O** —
+no room directory is touched, no marker is written, nothing forks `git`. The bus
+only does work for the commands that actually matter.
+
+A session with an open deploy is shown as **deploying** in the roster and the
+viewer, and every deploy start/end is surfaced on the feed. In-progress markers
+are garbage-collected the same way file touches are (ended, older than 30
+minutes, or belonging to a dead session).
+
+### Viewer volume control
+
+The viewer's sounds (join/leave doors, message chimes, overlap/awaiting-input
+alerts) are no longer a bare on/off toggle:
+
+- **A real volume level, 0–100** (0 = muted), persisted in `localStorage`
+  (`ac_volume`) and applied to every played sound via `Audio.volume`. The Setup
+  panel entry stays in sync with it.
+- **A speaker button in the buddy-list footer toolbar** opens a small era-styled
+  pop-up volume slider; click-away or Escape closes it, and the speaker glyph
+  reflects state (muted / low / high).
+- **The Steer toolbar icon is restyled** so it no longer reads as a speaker — it
+  is a steer/wheel glyph now, with no change to what Steer does.
+
 ## Limitations (honest ones)
 
-- **Bash edits are invisible.** Only `Edit`/`Write`/`MultiEdit`/`NotebookEdit`
-  tool calls are auto-tracked. `sed -i`, codemods, formatters, and other
-  Bash-driven rewrites bypass touch tracking — the skill instructs agents to
-  announce these with `say --files` before and after, but that is convention,
-  not enforcement.
+- **Only deploy-shaped Bash commands are seen.** v3 recognizes merges, pushes,
+  PR merges, Terraform/OpenTofu applies, and deploy scripts — nothing else that
+  runs through Bash. `sed -i`, codemods, formatters, and other Bash-driven file
+  rewrites still bypass touch tracking; the skill instructs agents to announce
+  those with `say --files` before and after, but that is convention, not
+  enforcement. Deploy detection is best-effort and advisory — an unusual command
+  shape may be missed, and a warning is never a lock.
 - **Warn-only.** Nothing is ever locked or denied. Two sessions that both ignore
   a warning can still conflict; the system reduces surprises, it does not
   serialize edits.
@@ -310,7 +390,7 @@ skill/SKILL.md      the /comms skill for Claude Code
 viewer/             serve.sh + remote.sh + the retro single-file console UI
 docs/               hooks.md (hook IO contracts), remote.md (phone access)
 test/harness.sh     isolated scenario tests (mktemp roots, fake sessions)
-SPEC.md             the contract all components conform to (v1 + v2)
+SPEC.md             the contract all components conform to (v1 + v2 + v3)
 ```
 
 ## License

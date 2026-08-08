@@ -326,6 +326,88 @@ without matching identity header → 403; with match → OK) · `notify-optional
 (no notify.json → no curl attempted; with it → fire-and-forget, hook still <
 budget). Existing 13 scenarios must stay green.
 
+---
+
+# v3 — Deploy/merge coordination + volume control
+
+Two additions. **(A) Deploy awareness**: the bus learns about merges, pushes, PR
+merges, Terraform applies, and deploy scripts — which run through Bash and were
+invisible to v1/v2 — so a session about to push/merge/apply to a target another
+live session is mid-deploy on gets a just-in-time warning (advisory, never
+blocks). **(B) Volume**: a real playback-volume control in the viewer.
+
+## (A) Deploy detection — Bash hooks
+
+Two new subcommands, wired to Bash (see Install). Both must **fast-reject**
+non-deploy commands in a few string tests with ZERO room I/O — PreToolUse Bash
+fires on *every* shell command and is the hottest hook in the system.
+
+- **`hook-bash-pre`** (PreToolUse Bash, sync, timeout 5): read `.tool_input.command`.
+  If it doesn't match the deploy allowlist → exit 0 immediately, silent. On a
+  match: (1) append a `deploy` record with `phase:"start"` (feed + a per-target
+  in-progress marker `deploys/<target-hash>.jsonl`); (2) if another **live**
+  session has an OPEN deploy (a `start` with no matching `end`, age < 30 min) on
+  the **same target**, emit a warning via `additionalContext` naming that session,
+  the target, the action, and how long ago it started — wrapped in the v1
+  not-authorization banner. Dedup: one warning per (target, other-sid) per 5 min.
+  Never denies.
+- **`hook-bash-post`** (PostToolUse Bash, async): same parse; on a deploy match
+  append a `deploy` record with `phase:"end"` closing this session's open start
+  for that target. (The Bash tool blocks until the command finishes, so
+  start→end brackets the real in-progress window — exactly the Terraform
+  state-lock interval.)
+
+### Deploy allowlist + target extraction (best-effort; warn is advisory)
+
+| Command pattern | `action` | `target` |
+|---|---|---|
+| `git push [remote] [branch]` | `push` | branch (or current branch); emphasize `dev`/`main` |
+| `git merge <ref>` | `merge` | current branch (the branch merged INTO) |
+| `gh pr merge [N] [--base B]` | `pr-merge` | base branch (`B`, else repo default) |
+| `terraform apply` / `tofu apply` | `apply` | workspace: from `-var-file=<x>` / `-chdir=<dir>` / cwd basename; label `prod` when a var-file/profile/dir says so, else `terraform:<hint>` |
+| `scripts/deploy*`, `./deploy*`, `npm run deploy*`, `make deploy*` | `script` | the script/target token |
+
+Matching is conservative (clear matches only); handles `&&`/`;` chains by scanning
+each segment. Target is normalized (trim, lowercase) and hashed for the marker
+filename. False positives/negatives are acceptable — this is advisory.
+
+### `deploy` message schema (v3 addition)
+
+```json
+{"v":1,"ts":<ms>,"room":"...","session_id":"...","name":"...","pid":<n>,
+ "branch":"...","worktree":"...","kind":"deploy","action":"push|merge|pr-merge|apply|script",
+ "target":"<normalized>","phase":"start|end","cmd":"<command, ≤200 chars>"}
+```
+
+`deploy` records are feed- and viewer-surfaced. They are NOT added to
+`hook-inject`'s overlap matching (the just-in-time PreToolUse warning is the
+targeted signal; the feed/viewer is the awareness surface). A session with an
+open deploy is shown as **deploying** in the roster/viewer. In-progress markers
+GC the same way as touches (drop `end`ed or >30-min-old or dead-session starts).
+
+## (B) Viewer volume control
+
+- Replace the Setup on/off sound checkbox's role with a **volume level** 0–100
+  (0 = muted), persisted in `localStorage` (`ac_volume`), applied to every
+  played sound via `Audio.volume`. Keep a Setup entry in sync.
+- Add a dedicated **speaker button** to the buddy-list footer toolbar that opens
+  a small pop-up **volume slider** (era-styled; click-away/Escape closes). The
+  speaker glyph reflects state (muted / low / high).
+- **Restyle the Steer toolbar icon** so it no longer reads as a speaker (it is
+  Steer, not audio) — a distinct steer/wheel glyph. No behavior change to Steer.
+
+## v3 test scenarios (append to the suite)
+
+`deploy-announce` (a matched apply/push/merge writes a `deploy` start record with
+the right action+target; a plain command writes nothing), `deploy-fast-reject`
+(a non-deploy command does ZERO room I/O — assert no room dir / marker created
+and hook wall-time tiny), `concurrent-deploy-warn` (session B's push to a target
+session A has an OPEN start on → warning with the banner naming A; no warning
+when targets differ or A is dead), `deploy-end-clears` (hook-bash-post closes the
+start so a later same-target deploy does NOT warn), `deploy-warn-dedup` (repeat
+within 5 min silent), `deploy-target-extraction` (git push / gh pr merge --base /
+terraform -var-file each yield the documented target). Existing scenarios stay green.
+
 ## Test harness (`test/`)
 
 `harness.sh` runs all scenarios (`bash test/harness.sh`) or one (`bash test/harness.sh <name>`);

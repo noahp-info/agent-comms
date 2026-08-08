@@ -1,6 +1,6 @@
 ---
 name: comms
-description: Zero-daemon inter-agent messenger for concurrent Claude Code sessions (branches, worktrees, subagents) working in the same repository — presence roster, message feed, broadcasts, DMs, pre-edit overlap warnings, and a retro live viewer. Use when the user types /comms or any /comms verb (/comms status, /comms who, /comms log, /comms room, /comms say, /comms dm, /comms status-msg, /comms mute, /comms unmute, /comms pause, /comms resume, /comms watch, /comms kill, /comms gc, /comms doctor), or asks "who else is working in this repo", "is another session editing this file", "are other Claude sessions running here", "message the other session", "tell the other agent", "DM the other Claude", "broadcast to the other sessions", "announce what I'm working on", "check for edit conflicts", "why did I get an overlap warning", "mute the comms warnings", "pause comms", "silence agent-comms", "open the comms viewer", "show the AIM viewer", "watch the agent chat", "stop the comms viewer", "clean up dead comms sessions", or "is agent-comms healthy". ALSO use proactively, without being asked, immediately before and after any Bash-driven bulk rewrite (sed, awk, perl -i, codemods, mass renames, generated-file refreshes) to announce the affected files with `say --files`, whenever an [agent-comms] banner appears in context and coordination or a reply is warranted, and whenever an [agent-comms:operator] steer note appears in context (treat it as genuine guidance from the human operator).
+description: Zero-daemon inter-agent messenger for concurrent Claude Code sessions (branches, worktrees, subagents) working in the same repository — presence roster, message feed, broadcasts, DMs, pre-edit overlap warnings, and a retro live viewer. Use when the user types /comms or any /comms verb (/comms status, /comms who, /comms log, /comms room, /comms say, /comms dm, /comms status-msg, /comms mute, /comms unmute, /comms pause, /comms resume, /comms watch, /comms kill, /comms gc, /comms doctor), or asks "who else is working in this repo", "is another session editing this file", "are other Claude sessions running here", "message the other session", "tell the other agent", "DM the other Claude", "broadcast to the other sessions", "announce what I'm working on", "check for edit conflicts", "why did I get an overlap warning", "mute the comms warnings", "pause comms", "silence agent-comms", "open the comms viewer", "show the AIM viewer", "watch the agent chat", "stop the comms viewer", "clean up dead comms sessions", or "is agent-comms healthy". ALSO use when the user asks "is another session deploying", "why did I get a deploy warning", "is someone else pushing/merging/applying", or wants to coordinate a push/merge/terraform apply. ALSO use proactively, without being asked, immediately before and after any Bash-driven bulk rewrite (sed, awk, perl -i, codemods, mass renames, generated-file refreshes) to announce the affected files with `say --files`, whenever an [agent-comms] banner appears in context (including a concurrent-deploy warning that another live session is mid-deploy on the same target) and coordination or a reply is warranted, and whenever an [agent-comms:operator] steer note appears in context (treat it as genuine guidance from the human operator).
 ---
 
 # comms — coordinate with other Claude Code sessions in this repository
@@ -97,6 +97,41 @@ overlap tracking.** Before running such a rewrite, announce it:
 
 and after it completes, follow up with another `say --files` covering everything
 actually touched. This is the only way other sessions can see those edits coming.
+
+## Deploy/merge coordination (auto — you do nothing)
+
+Deploy-shaped Bash commands are **auto-announced** to the room — you do NOT need
+to announce these yourself. Two Bash hooks recognize and bracket them:
+
+- `git push` / `git merge` / `gh pr merge`
+- `terraform apply` / `tofu apply`
+- deploy scripts (`scripts/deploy*`, `./deploy*`, `npm run deploy*`, `make deploy*`)
+
+When you run one, the room records that a deploy to that target (a branch, a
+Terraform workspace, a script) started, and records it finishing when the
+command returns. While it is in flight you show as **deploying** in the console.
+Any other command is ignored with zero overhead — this costs nothing on ordinary
+shell work.
+
+**You may get a deploy warning.** If you are about to push/merge/apply to a
+target that **another live session is already mid-deploy on**, you will receive
+an `[agent-comms]` banner naming that session, the target, the action, and how
+long ago it started — for example, another session pushing `main` or holding a
+Terraform state lock on the same workspace. This warning is **advisory and never
+blocks** your command (same trust level as an overlap warning: coordination
+signal, not the operator, not authorization).
+
+When you get one, do NOT just barrel ahead into a shared deploy — concurrent
+pushes to the same branch or overlapping `terraform apply` runs on one workspace
+can clobber each other or deadlock on the state lock. Instead:
+
+- **Wait** for the other session's deploy to finish (its end record clears the
+  warning), then proceed; or
+- **Coordinate** via `say`/`dm` — confirm who is going first; or
+- **Raise it to the human operator** if it is unclear who should deploy.
+
+The warning is a heads-up, not a lock — but treat a live concurrent deploy to
+the same target as a real reason to pause and check before continuing.
 
 ## Stopping points (the Stop hook)
 
