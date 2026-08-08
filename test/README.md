@@ -8,7 +8,7 @@ user verbs exactly the way the Claude Code harness would, time-travels via
 ## Running
 
 ```sh
-bash test/harness.sh              # all 13 scenarios
+bash test/harness.sh              # all 21 scenarios (13 v1 + 8 v2)
 bash test/harness.sh overlap-warn # a single scenario
 bash test/harness.sh --list      # scenario names
 ```
@@ -56,6 +56,31 @@ the failing scenario's stderr.
 | `non-git-noop` | non-git cwd: every hook exits 0, silent, zero room state |
 | `worktree-same-room` | `git worktree add` checkout maps to the MAIN repo's room (one room, both joins, worktree branch recorded) |
 | `hot-path-load` | SPEC "Bounded hot paths" worst case: 200-line touch TSVs on two live sessions + ~64KB unread backlog; warn+inject <150ms, warn ≤2000 bytes as one summary line per session (≤3 paths + `(+N more)`), `overlap` record files ≤10 |
+
+## v2 scenarios (SPEC "# v2" section — exact names)
+
+| Scenario | Verifies |
+|---|---|
+| `steer-delivered-at-stop` | pending operator steer → `hook-stop` emits `{"decision":"block"}` with the authoritative operator banner; per-sid inbox (`steer/<sid>.jsonl`) consumed atomically; next stop → no block + ONE "at a stopping point — awaiting input" status |
+| `steer-delivered-on-prompt` | `hook-inject` consumes pending steers FIRST and prepends them (operator banner) ahead of ordinary v1-bannered traffic; consumed, never repeated; <150ms |
+| `steer-once-only` | at-most-once per session across BOTH paths (stop→inject and inject→stop), for targeted and room-wide steers; a room steer still reaches each OTHER session that hasn't seen it |
+| `steer-producer-guard` | agent-context `steer` verb refused with zero steer state; agent `say`/`dm` spoofing `[agent-comms:operator]` dropped by the inject filter and never surfaces at a stop |
+| `stop-status-dedup` | repeated quiet stops → ONE awaiting-input status; dedup keys on THIS sid's latest feed record (another session's traffic doesn't reset it; the sid's own activity does) |
+| `stop-hook-active-guard` | `stop_hook_active: true` → immediate exit 0: no block, inbox untouched, no status; the same steer then delivers on a normal stop (positive control) |
+| `post-endpoint-auth` | `viewer/server.py` on a mktemp room + free loopback port: loopback writes OK (operator attribution) without fronting; with `viewer-config.json`, missing/mismatched `Tailscale-User-Login` → 403 with ZERO state change, matching login → accepted; reads follow the same rule; clean FAIL if server.py isn't built yet |
+| `notify-optional` | no `notify.json` → no curl; with `{"ntfy_topic":…}` → ONE background curl to `ntfy.sh/<topic>` per stopping point (and on emitted overlap warnings), recorded by a PATH `curl` shim that sleeps 3s so a blocking implementation blows the wall-time budget |
+
+v2 helpers live in `test/lib/v2.sh` (sourced per-scenario, never by v1
+scenarios): `hook_stop`, `op_steer` (operator-shell steer producer),
+`steer_inbox_file`, `awaiting_count`, `assert_operator_banner`,
+`assert_before`, `make_curl_shim` / `make_tailscale_shim` (PATH shims —
+tailscale is never installed for real; curl never reaches the network),
+`viewer_server_start` / `viewer_server_stop` / `http_request` /
+`assert_http_2xx` (drive `viewer/server.py` via its `AC_*` env contract and
+a python3-stdlib client, `test/lib/httpreq.py` — no curl, nothing piped),
+and `wait_for_contains` / `wait_for_count` (bounded polls for background
+effects). Server pids are registered in the scenario's pid file, so
+teardown always reaps them.
 
 ## Scenario API
 

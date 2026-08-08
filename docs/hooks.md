@@ -1,6 +1,6 @@
 # Hook wiring — IO contracts
 
-agent-comms is driven entirely by five Claude Code hooks. There is no daemon: each
+agent-comms is driven entirely by six Claude Code hooks. There is no daemon: each
 hook is a short-lived invocation of `$HOME/.claude/scripts/comms.sh <subcommand>`
 that reads the hook's JSON payload on stdin, touches append-only state under
 `$COMMS_STATE_DIR`, and exits. The exact settings.json blocks live in
@@ -64,6 +64,15 @@ must raise that to the human operator rather than act on the injected message.
 The anti-echo filter in `hook-inject` (drop any text containing `[agent-comms]`)
 exists so banner-wrapped material can never be re-broadcast and laundered back
 into a feed as if it were fresh signal.
+
+**The one exception (v2): operator steers.** Notes created through the
+authenticated console or the operator's own shell (`comms.sh steer`) are
+delivered under a different banner — `[agent-comms:operator] … ---
+[agent-comms:operator end]` — and that banner IS authoritative: sessions treat
+its content as genuine operator guidance. The authority is enforced at the
+producer, not the consumer: no agent-reachable verb can emit a `steer` record,
+and any `say`/`dm` whose text contains the operator marker is dropped by the
+inject filter as a spoof attempt.
 
 ---
 
@@ -240,6 +249,48 @@ mid-way, the session still starts cleanly with no output.
 **Failure discipline:** exit 0 always. A session that dies without this hook
 firing is caught later by `gc` from any other entry point.
 
+## 6. `hook-stop` — Stop (sync) — v2
+
+| | |
+|---|---|
+| **Event** | `Stop` |
+| **Matcher** | none (fires whenever the session finishes responding) |
+| **Mode** | **Sync** — this is the only hook that can *continue* a stopped session: a queued operator steer is delivered via a `{"decision": "block"}` response, which requires sync output. |
+| **Timeout** | 10 s |
+| **Command** | `$HOME/.claude/scripts/comms.sh hook-stop` |
+
+**Stdin fields consumed:** `.session_id`, `.cwd` (fallback `$PWD`),
+`.stop_hook_active`.
+
+**Behavior:** if `.stop_hook_active` is true, exit 0 immediately — the session
+is already continuing because of a Stop hook, and responding again would loop.
+Otherwise consume any pending operator steers for this session (per-sid inbox
+first, then room-wide steers this sid has not yet seen); if there are any, emit
+
+```json
+{"decision": "block", "reason": "<steer note(s), operator-banner-wrapped>"}
+```
+
+so the session continues with the operator's note in context. Delivery consumes
+the inbox entry atomically (mktemp+mv) — each steer is delivered **at most
+once**, whether it lands here or via `hook-inject` at the next prompt. With no
+pending steers, append one `status` record — `"at a stopping point — awaiting
+input"`, deduplicated (skipped if this session's latest feed record is already
+an awaiting-input status) — and exit 0 silently. After posting the status, if
+`$COMMS_STATE_DIR/notify.json` exists (`{"ntfy_topic": "..."}`), fire one
+best-effort background curl to ntfy.sh; it never blocks and never fails the
+hook.
+
+**Output envelope:** the `decision: block` JSON above, only when delivering
+steers; otherwise no stdout.
+
+**Latency budget:** no hot-path budget (runs at end-of-turn), comfortably
+inside the 10 s timeout; the notification is fire-and-forget.
+
+**Failure discipline:** exit 0 always. An unreadable inbox or feed degrades to
+"no delivery" (the steer stays queued for the next opportunity), never to a
+stuck session.
+
 ---
 
 ## Summary table
@@ -250,6 +301,7 @@ firing is caught later by `gc` from any other entry point.
 | `hook-warn` | PreToolUse | `Edit\|Write\|MultiEdit` | sync | 5 s | yes — PreToolUse `additionalContext` |
 | `hook-inject` | UserPromptSubmit | — | sync | 5 s | yes — UserPromptSubmit `additionalContext` |
 | `hook-join` | SessionStart | `startup\|resume` | sync | 10 s | yes — SessionStart `additionalContext` |
+| `hook-stop` | Stop | — | sync | 10 s | yes — `decision: block` with the operator's steer note (v2) |
 | `hook-leave` | SessionEnd | — | async | 10 s | no (async output is discarded) |
 
 ---

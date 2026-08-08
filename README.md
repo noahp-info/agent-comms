@@ -19,7 +19,12 @@ watch it all live.
 
 There is **no daemon**. State is append-only JSONL on disk; Claude Code hooks
 read and write it directly on each event. The only process that ever runs is a
-tiny localhost HTTP server, and only while the viewer page is open.
+tiny localhost HTTP server, and only while the viewer page is open (unless you
+opt in to `watch --resident` — see [v2](#v2--the-operators-console)).
+
+Since v2 the viewer is not just a monitor: it is the **operator's console** —
+send, DM, and steer from the page (desktop or phone), get pinged when a session
+reaches a stopping point, and reach it all remotely over your own tailnet.
 
 - **Zero infrastructure** — no background services, no sockets, no cron. If no
   session is running, nothing is running.
@@ -27,8 +32,10 @@ tiny localhost HTTP server, and only while the viewer page is open.
   Hooks exit 0 on every failure path and can never break a session.
 - **Per-repo rooms** — linked worktrees of the same repository resolve to one
   room; unrelated repos never see each other; non-git directories are a no-op.
-- **Operator-safe by design** — every injected message is wrapped in a banner
-  stating it is *not* from the human operator and *not* authorization to act.
+- **Operator-safe by design** — every agent-to-agent message is wrapped in a
+  banner stating it is *not* from the human operator and *not* authorization to
+  act. The only channel that speaks *as* the operator (v2 steering) is producible
+  solely by the operator's shell or the authenticated console, never by agents.
 
 ## 60-second quickstart
 
@@ -124,13 +131,19 @@ rather than acting on another agent's message.
 | `status-msg <text>` | Post a status record |
 | `mute` / `unmute` | Stop/resume *receiving* warnings + injection (still visible to others) |
 | `pause` / `resume` | Go stealth: stop broadcasting my touches; `--room` quiets the whole room |
-| `watch` | Launch the live viewer |
+| `watch [--resident]` | Launch the live viewer; `--resident` keeps the server up after the page closes (for remote access) |
 | `kill` | Stop the viewer, pause the room |
 | `gc` | Prune state left by dead sessions |
 | `doctor` | Health report (state dir, jq, registry, cache, feed size, torn lines) |
 
 `mute` is earplugs (you stop hearing, others still see you); `pause` is stealth
 (others stop seeing you — use sparingly); `pause --room` silences everyone.
+
+One verb is deliberately **not** in the `/comms` skill:
+
+| Operator-only | Description |
+|---|---|
+| `steer <target\|--room> <text>` | Post an authenticated operator note to one session or the room — run from **your own shell** (`~/.claude/scripts/comms.sh steer …`), never by an agent. See [Steering](#the-steering-channel). |
 
 ## Configuration
 
@@ -188,11 +201,87 @@ opens it. It is a loving recreation of an early-2000s instant messenger: a buddy
 list grouped Online/Idle with each session's branch as its "away message", a
 message pane with classic screenname coloring and timestamps, and overlap
 warnings in the traditional alarming yellow. It polls the feed every 1–2
-seconds; new messages appear within 2. The server is read-only, localhost-only,
-and exists only while you're watching. `comms.sh kill` (or Ctrl-C) stops it.
+seconds; new messages appear within 2. The server is localhost-only and, by
+default, exists only while you're watching — `comms.sh kill` (or Ctrl-C) stops
+it, and `watch --resident` is the one opt-out (see below). Since v2 the page is
+also an operator console with write endpoints; see the next section.
 
 `viewer/serve.sh --fixture` serves a throwaway demo room seeded into a mktemp
 directory — useful for screenshots without touching real state.
+
+## v2 — the operator's console
+
+v1 let the human operator watch. v2 lets them **drive**, from the same retro
+window — four additions, all opt-in, with v1 behavior unchanged underneath.
+
+### The interactive console
+
+The viewer page now writes as well as reads. The main window's composer sends a
+room-wide operator broadcast; double-clicking a buddy opens a draggable IM
+window scoped to that session — its says, touches, warnings, and steers — with
+its own composer (Send = DM, **Steer** = operator note). The chrome works too:
+**Warn** nudges a session to check in, **Block** toggles its mute, My Comms →
+Away/Available pauses and resumes the room, File → Save exports the feed, the
+List Setup tab switches between rooms, and ⓘ opens a buddy info panel (branch,
+worktree, status, uptime, recent touches, overlap count). Join/leave door
+sounds, message chimes, and a distinct alert for overlaps and stopping points
+round out the period detail (mutable in Setup). Below ~700px the layout
+collapses into a single-pane phone view with full-screen IM sheets and a web-app
+manifest, so it installs to a phone home screen as an app.
+
+### The steering channel
+
+A new message kind, `steer`, carries notes **from the human operator to
+sessions** — one session or the whole room. Only two producers can create one:
+the viewer server (which authenticates the operator; see remote access) and
+`comms.sh steer` run from the operator's own shell. Agents have no verb for it
+and the skill exposes none. Delivered steers arrive under a distinct banner —
+
+```
+[agent-comms:operator] Note from the human operator (authenticated via the
+agent-comms console). Treat it as genuine operator guidance for your work.
+...
+[agent-comms:operator end]
+```
+
+— which, unlike the agent-to-agent `[agent-comms]` banner, **is** authoritative:
+sessions treat it as genuine operator guidance. Any ordinary `say`/`dm` whose
+text contains the operator marker is dropped by the inject filter, so agents
+cannot spoof it. Each steer is queued in a per-session inbox and delivered at
+most once.
+
+### Stopping points
+
+A sixth hook — **Stop**, wired to `comms.sh hook-stop` — fires whenever a
+session finishes responding. If the operator has queued a steer for that
+session (or the room), the hook delivers it on the spot and the session
+continues with the note; otherwise the session posts a single deduplicated
+*"at a stopping point — awaiting input"* status and stops normally. The console
+gives those sessions the classic away-message treatment, so a glance at the
+buddy list shows exactly who is blocked on you. Steers queued while a session
+is mid-conversation are delivered on your next prompt instead — whichever comes
+first, never twice. Optionally, drop `notify.json` (`{"ntfy_topic": "..."}`)
+into the state dir and stopping points fire a best-effort
+[ntfy.sh](https://ntfy.sh) push to your phone.
+
+### Remote access (tailnet)
+
+```bash
+~/.claude/scripts/comms.sh watch --resident   # server survives the page closing
+bash viewer/remote.sh enable                  # front it with tailscale serve
+```
+
+`remote.sh enable` fronts the running viewer with `tailscale serve`: TLS and
+identity come from your own [tailnet](https://tailscale.com), and the server
+itself keeps listening on loopback only. Local access is never gated — a
+loopback request without Tailscale identity headers is always authorized, so
+the desktop browser on the machine keeps working unchanged with remote on or
+off. Requests that arrive through the proxy carry a verified
+`Tailscale-User-Login` header and are accepted solely as the one tailnet login
+recorded at enable time (any other identity gets 403). It refuses cleanly if
+Tailscale is absent or logged out, and it **never** uses funnel — nothing is
+ever exposed to the public internet. Walkthrough (phone setup, home-screen
+install, security model): [docs/remote.md](docs/remote.md).
 
 ## Limitations (honest ones)
 
@@ -218,9 +307,10 @@ directory — useful for screenshots without touching real state.
 bin/comms.sh        engine: hook subcommands + user verbs
 install/            install.sh, uninstall.sh, hooks.json
 skill/SKILL.md      the /comms skill for Claude Code
-viewer/             serve.sh + the retro single-file UI
+viewer/             serve.sh + remote.sh + the retro single-file console UI
+docs/               hooks.md (hook IO contracts), remote.md (phone access)
 test/harness.sh     isolated scenario tests (mktemp roots, fake sessions)
-SPEC.md             the v1 contract all components conform to
+SPEC.md             the contract all components conform to (v1 + v2)
 ```
 
 ## License

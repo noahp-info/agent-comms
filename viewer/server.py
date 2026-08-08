@@ -1,0 +1,754 @@
+#!/usr/bin/env python3
+"""agent-comms viewer -- server.py (v2)
+
+HTTP server for the retro live-feed viewer / operator console. python3 stdlib
+only; no third-party dependencies; no network fetches. Launched by serve.sh,
+which resolves the room (or seeds a fixture) and passes everything via env:
+
+  AC_STATE_DIR     comms state root (real or fixture mktemp)
+  AC_ROOM          room key to serve
+  AC_SESSIONS_DIR  live-session registry dir
+  AC_NAMES_FILE    session display-names jsonl
+  AC_HTML          path to index.html
+  AC_PORT          explicit port ("" = probe 7787-7796)
+  AC_NO_OPEN       "1" = do not open a browser
+  AC_FIXTURE       "1" = fixture mode (informational)
+  AC_COMMS_SH      path to bin/comms.sh ("" = write endpoints unavailable)
+
+Read endpoints (v1-compatible shapes, plus optional ?room=<key> override):
+  GET /                     the page (index.html)
+  GET /api/room             room.json + flags
+  GET /api/roster           live sessions (name, branch, status, session_id, pid)
+  GET /api/messages?since=  {"next":N,"rotated":bool,"lines":[...]}
+  GET /api/rooms            every room in the state dir (key, repo_root, live count)
+  GET /api/export?room=     feed download (messages.jsonl)
+
+Write endpoints (JSON bodies; each shells to the matching comms.sh verb with
+the operator identity -- session_id "operator", name "operator (viewer)"):
+  POST /api/say    {text, files?}
+  POST /api/dm     {to, text}
+  POST /api/steer  {to?, text}        (comms.sh steer; room-wide without "to")
+  POST /api/mute   {sid, on}
+  POST /api/pause  {sid?|room, on}
+
+Auth rule (reads AND writes; the socket always binds loopback only):
+  1. A request bearing NO Tailscale identity header is always authorized --
+     fronting configured or not. Any local process already has direct
+     comms.sh access, so loopback adds no privilege; locking out the
+     operator's own desktop browser when remote is enabled would be a false
+     control. The perimeter is the loopback bind + the tailnet.
+  2. A request bearing Tailscale-User-Login is authorized iff fronting is
+     configured (viewer-config.json exists -- room dir first, then the
+     state-dir root) AND the header equals its allowed_login.
+  3. Any other request bearing Tailscale-User-Login (mismatch, or no
+     fronting configured) -> 403 with zero state change.
+`tailscale serve` fronting is the only supported remote path (see remote.sh).
+"""
+
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+STATE_DIR = os.environ["AC_STATE_DIR"]
+ROOM = os.environ["AC_ROOM"]
+SESSIONS_DIR = os.environ["AC_SESSIONS_DIR"]
+NAMES_FILE = os.environ["AC_NAMES_FILE"]
+HTML_FILE = os.environ["AC_HTML"]
+REQ_PORT = os.environ.get("AC_PORT", "")
+NO_OPEN = os.environ.get("AC_NO_OPEN") == "1"
+COMMS_SH = os.environ.get("AC_COMMS_SH", "")
+
+CACHE = os.path.join(STATE_DIR, "cwd-cache.tsv")
+
+OPERATOR_SID = "operator"
+OPERATOR_NAME = "operator (viewer)"
+
+ROOM_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*$")
+MAX_BODY = 256 * 1024
+COMMS_TIMEOUT_S = 15
+
+
+# ---------------------------------------------------------------- helpers ----
+
+def room_dir(key):
+    return os.path.join(STATE_DIR, key)
+
+
+def msgs_path(key):
+    return os.path.join(room_dir(key), "messages.jsonl")
+
+
+def valid_room(key):
+    """A safe, existing room key (no traversal: strict charset + isdir)."""
+    return bool(key) and bool(ROOM_KEY_RE.match(key)) and os.path.isdir(room_dir(key))
+
+
+def read_json_file(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except Exception:
+        return False
+
+
+def load_names():
+    names = {}
+    try:
+        with open(NAMES_FILE, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    o = json.loads(line)
+                except Exception:
+                    continue
+                sid = o.get("session_id") or o.get("sessionId")
+                if sid and o.get("name"):
+                    names[sid] = o["name"]
+    except OSError:
+        pass
+    return names
+
+
+def load_cache():
+    """cwd -> room_key from cwd-cache.tsv (negative '-' entries skipped)."""
+    m = {}
+    try:
+        with open(CACHE, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                parts = line.rstrip("\n").split("\t")
+                if len(parts) >= 2 and parts[0] and parts[1] != "-":
+                    m[parts[0]] = parts[1]
+    except OSError:
+        pass
+    return m
+
+
+def cwd_room(cwd, repo_root, key):
+    """Resolve a session cwd to a room key: cwd-cache first, repo-root prefix second."""
+    hit = load_cache().get(cwd)
+    if hit:
+        return hit
+    if repo_root:
+        rr = repo_root.rstrip("/")
+        if cwd == rr or cwd.startswith(rr + "/"):
+            return key
+    return None
+
+
+def branch_map(key):
+    """sid -> last seen branch, from the tail of the feed (read-only, bounded)."""
+    m = {}
+    mf = msgs_path(key)
+    try:
+        size = os.path.getsize(mf)
+        with open(mf, "rb") as f:
+            if size > 524288:
+                f.seek(size - 524288)
+                f.readline()  # drop partial line
+            for raw in f:
+                try:
+                    o = json.loads(raw)
+                except Exception:
+                    continue
+                if isinstance(o, dict) and o.get("session_id") and o.get("branch"):
+                    m[o["session_id"]] = o["branch"]
+    except OSError:
+        pass
+    return m
+
+
+def session_entries():
+    """Parsed live registry entries: [(pid, obj)]. Registry is read-only to us."""
+    out = []
+    try:
+        entries = sorted(os.listdir(SESSIONS_DIR))
+    except OSError:
+        entries = []
+    for fn in entries:
+        if not fn.endswith(".json"):
+            continue
+        o = read_json_file(os.path.join(SESSIONS_DIR, fn))
+        if not isinstance(o, dict):
+            continue
+        try:
+            pid = int(o.get("pid") or fn[:-5])
+        except (TypeError, ValueError):
+            continue
+        if not pid_alive(pid):
+            continue
+        out.append((pid, o))
+    return out
+
+
+def roster(key):
+    room = read_json_file(os.path.join(room_dir(key), "room.json")) or {}
+    repo_root = room.get("repo_root", "")
+    names = load_names()
+    branches = branch_map(key)
+    out = []
+    for pid, o in session_entries():
+        cwd = o.get("cwd") or ""
+        if cwd_room(cwd, repo_root, key) != key:
+            continue
+        sid = o.get("sessionId") or o.get("session_id") or ""
+        status = o.get("status") if o.get("status") in ("busy", "idle") else "busy"
+        name = names.get(sid) or o.get("name") or ("sid:" + sid[:8] if sid else "pid:%d" % pid)
+        out.append({
+            "name": name,
+            "branch": branches.get(sid, ""),
+            "status": status,
+            "session_id": sid,
+            "pid": pid,
+        })
+    out.sort(key=lambda s: (s["status"] != "busy", s["name"].lower()))
+    return out
+
+
+def messages(key, since):
+    resp = {"next": 0, "rotated": False, "lines": []}
+    mf = msgs_path(key)
+    try:
+        size = os.path.getsize(mf)
+    except OSError:
+        return resp
+    if since < 0:
+        since = 0
+    if since > size:
+        resp["rotated"] = True
+        since = 0
+    start = since
+    CAP = 2 * 1024 * 1024
+    skip_partial = False
+    if size - start > CAP:
+        start = size - CAP
+        skip_partial = True
+    try:
+        with open(mf, "rb") as f:
+            f.seek(start)
+            if skip_partial:
+                start += len(f.readline())
+            buf = f.read(size - start)
+    except OSError:
+        resp["next"] = since
+        return resp
+    lines = []
+    pos = 0
+    while True:
+        nl = buf.find(b"\n", pos)
+        if nl == -1:
+            break  # trailing partial (torn) line: leave for next poll
+        raw = buf[pos:nl]
+        pos = nl + 1
+        try:
+            o = json.loads(raw)
+            if isinstance(o, dict):
+                lines.append(o)
+        except Exception:
+            pass  # torn/corrupt line: silently dropped
+    resp["next"] = start + pos
+    resp["lines"] = lines
+    return resp
+
+
+def room_info(key):
+    room = read_json_file(os.path.join(room_dir(key), "room.json")) or {"room_key": key}
+    flags = {
+        "paused": os.path.exists(os.path.join(room_dir(key), "paused")),
+        "paused_sids": [],
+        "muted_sids": [],
+    }
+    try:
+        fns = os.listdir(room_dir(key))
+    except OSError:
+        fns = []
+    for fn in fns:
+        if fn.startswith("pause-"):
+            flags["paused_sids"].append(fn[len("pause-"):])
+        elif fn.startswith("muted-"):
+            flags["muted_sids"].append(fn[len("muted-"):])
+    out = dict(room)
+    out["flags"] = flags
+    return out
+
+
+def list_rooms():
+    """Every room under the state dir: key, repo_root, live-session count."""
+    rooms = []
+    try:
+        entries = sorted(os.listdir(STATE_DIR))
+    except OSError:
+        entries = []
+    for fn in entries:
+        if not ROOM_KEY_RE.match(fn):
+            continue
+        rj = read_json_file(os.path.join(STATE_DIR, fn, "room.json"))
+        if isinstance(rj, dict):
+            rooms.append((fn, rj.get("repo_root", "") or ""))
+    counts = dict((k, 0) for k, _ in rooms)
+    cache = load_cache()
+    for _pid, o in session_entries():
+        cwd = o.get("cwd") or ""
+        key = cache.get(cwd)
+        if key is None and cwd:
+            # longest repo_root prefix match (nested checkouts pick the deepest)
+            best = ""
+            for k, rr in rooms:
+                r = rr.rstrip("/")
+                if r and (cwd == r or cwd.startswith(r + "/")) and len(r) > len(best):
+                    best, key = r, k
+        if key in counts:
+            counts[key] += 1
+    return [{"key": k, "room_key": k, "repo_root": rr,
+             "live_sessions": counts.get(k, 0), "current": k == ROOM}
+            for k, rr in rooms]
+
+
+# ------------------------------------------------------- operator writes ----
+
+def operator_names_overlay():
+    """Temp copy of the names file plus the operator identity line, so
+    comms.sh resolves session "operator" to "operator (viewer)" without the
+    server ever writing to the real names file. Caller deletes it."""
+    fd, path = tempfile.mkstemp(prefix="agent-comms-names.", suffix=".jsonl")
+    with os.fdopen(fd, "w", encoding="utf-8") as out:
+        try:
+            with open(NAMES_FILE, encoding="utf-8", errors="replace") as f:
+                content = f.read()
+            if content and not content.endswith("\n"):
+                content += "\n"
+            out.write(content)
+        except OSError:
+            pass
+        out.write(json.dumps({"session_id": OPERATOR_SID, "name": OPERATOR_NAME}) + "\n")
+    return path
+
+
+def run_comms(args, key, sid=OPERATOR_SID):
+    """Shell to comms.sh <verb> inside the room's repo root, attributed to
+    `sid` (default: the operator identity). Returns (rc, stdout, stderr)."""
+    if not COMMS_SH:
+        return (127, "", "comms.sh was not found next to the viewer; write endpoints are unavailable")
+    room = read_json_file(os.path.join(room_dir(key), "room.json")) or {}
+    cwd = room.get("repo_root") or ""
+    if not cwd or not os.path.isdir(cwd):
+        return (1, "", "repo root for room %s is missing (%s)" % (key, cwd or "unset"))
+    overlay = operator_names_overlay()
+    env = dict(os.environ)
+    env["COMMS_STATE_DIR"] = STATE_DIR
+    env["COMMS_SESSIONS_DIR"] = SESSIONS_DIR
+    env["COMMS_NAMES_FILE"] = overlay
+    env["CLAUDE_SESSION_ID"] = sid
+    env["COMMS_STEER_SOURCE"] = "viewer"  # hint for comms.sh steer attribution
+    # bash keeps an inherited $PWD that names the cwd, so comms.sh sees the
+    # room's recorded repo_root spelling (symlinked temp dirs would otherwise
+    # resolve to the physical path and miss the cwd-cache).
+    env["PWD"] = cwd
+    env.pop("COMMS_DISABLED", None)
+    try:
+        p = subprocess.run(["bash", COMMS_SH] + args, cwd=cwd, env=env,
+                           capture_output=True, text=True, timeout=COMMS_TIMEOUT_S)
+        return (p.returncode, p.stdout, p.stderr)
+    except subprocess.TimeoutExpired:
+        return (124, "", "comms.sh timed out")
+    except Exception as exc:
+        return (1, "", str(exc))
+    finally:
+        try:
+            os.unlink(overlay)
+        except OSError:
+            pass
+
+
+def steer_fallback(key, to, text):
+    """Compatibility shim ONLY for engines that predate the v2 `steer` verb
+    (comms.sh reports "unknown command"). Writes the SPEC-shaped steer record
+    itself: feed append + inbox copy (steer/<sid>.jsonl or steer/room.jsonl).
+    The viewer server is one of the two producers allowed to create steer
+    records, so this stays inside the contract."""
+    rd = room_dir(key)
+    room = read_json_file(os.path.join(rd, "room.json")) or {}
+    rec = {
+        "v": 1,
+        "ts": int(time.time() * 1000),
+        "room": key,
+        "session_id": OPERATOR_SID,
+        "name": OPERATOR_NAME,
+        "pid": os.getpid(),
+        "branch": "operator",
+        "worktree": room.get("repo_root", ""),
+        "kind": "steer",
+    }
+    if to:
+        rec["to"] = to
+    rec["text"] = text[:1000]
+    line = json.dumps(rec, separators=(",", ":")) + "\n"
+    try:
+        with open(msgs_path(key), "a", encoding="utf-8") as f:
+            f.write(line)  # single-line append only
+        steer_d = os.path.join(rd, "steer")
+        os.makedirs(steer_d, exist_ok=True)
+        inbox = os.path.join(steer_d, ("%s.jsonl" % to) if to else "room.jsonl")
+        with open(inbox, "a", encoding="utf-8") as f:
+            f.write(line)
+        return True, "steer recorded for %s." % (to or "the room")
+    except OSError as exc:
+        return False, str(exc)
+
+
+# ---------------------------------------------------------------- handler ----
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "agent-comms-viewer/2.0"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def _send(self, code, ctype, body, extra_headers=None):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, obj, code=200):
+        self._send(code, "application/json; charset=utf-8", json.dumps(obj).encode("utf-8"))
+
+    # ------------------------------------------------------------- auth ----
+
+    def _viewer_config(self):
+        """viewer-config.json marks tailnet fronting. Room dir first, then the
+        state-dir root. Present-but-unparseable counts as configured but can
+        match no login (identity-bearing requests fail CLOSED -> 403)."""
+        for p in (os.path.join(room_dir(ROOM), "viewer-config.json"),
+                  os.path.join(STATE_DIR, "viewer-config.json")):
+            if os.path.exists(p):
+                cfg = read_json_file(p)
+                return cfg if isinstance(cfg, dict) else {}
+        return None
+
+    def _authorized(self):
+        """SPEC v2 auth rule (amended), three rows:
+        1. no Tailscale identity header  -> authorized (config irrelevant)
+        2. Tailscale-User-Login present + fronting configured + header equals
+           allowed_login               -> authorized
+        3. Tailscale-User-Login present otherwise (mismatch, or no fronting
+           configured)                 -> 403, zero state change
+        """
+        login = self.headers.get("Tailscale-User-Login")
+        if login is None:
+            # Row 1. The socket binds 127.0.0.1 only, so every request is
+            # loopback; the address check is defense in depth (127/8 + ::1).
+            host = self.client_address[0]
+            return host == "::1" or host.startswith("127.")
+        cfg = self._viewer_config()
+        if cfg is None:
+            return False  # row 3: identity header but no fronting configured
+        allowed = cfg.get("allowed_login") or ""
+        return bool(allowed) and login == allowed  # row 2 / row 3
+
+    def _forbid(self):
+        self._json({"ok": False, "error": "forbidden"}, code=403)
+
+    # ------------------------------------------------------------- GET -----
+
+    def do_GET(self):
+        url = urllib.parse.urlsplit(self.path)
+        try:
+            if not self._authorized():
+                self._forbid()
+                return
+            q = urllib.parse.parse_qs(url.query)
+            key = q.get("room", [ROOM])[0]
+            if url.path in ("/", "/index.html"):
+                with open(HTML_FILE, "rb") as f:
+                    self._send(200, "text/html; charset=utf-8", f.read())
+            elif url.path == "/api/room":
+                if not valid_room(key):
+                    self._json({"ok": False, "error": "unknown room"}, code=404)
+                    return
+                self._json(room_info(key))
+            elif url.path == "/api/roster":
+                if not valid_room(key):
+                    self._json({"ok": False, "error": "unknown room"}, code=404)
+                    return
+                self._json(roster(key))
+            elif url.path == "/api/messages":
+                if not valid_room(key):
+                    self._json({"ok": False, "error": "unknown room"}, code=404)
+                    return
+                try:
+                    since = int(q.get("since", ["0"])[0])
+                except ValueError:
+                    since = 0
+                self._json(messages(key, since))
+            elif url.path == "/api/rooms":
+                self._json(list_rooms())
+            elif url.path == "/api/export":
+                if not valid_room(key):
+                    self._json({"ok": False, "error": "unknown room"}, code=404)
+                    return
+                try:
+                    with open(msgs_path(key), "rb") as f:
+                        data = f.read()
+                except OSError:
+                    data = b""
+                self._send(200, "application/x-ndjson; charset=utf-8", data, {
+                    "Content-Disposition": 'attachment; filename="%s-messages.jsonl"' % key,
+                })
+            else:
+                self._send(404, "text/plain; charset=utf-8", b"not found")
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as exc:  # never crash the server on a bad request
+            try:
+                self._send(500, "text/plain; charset=utf-8", str(exc).encode("utf-8"))
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------- POST ----
+
+    def _read_body(self):
+        """Read the request body (bounded). Returns bytes, or None if too large."""
+        try:
+            n = int(self.headers.get("Content-Length", "0") or "0")
+        except ValueError:
+            n = 0
+        if n < 0:
+            n = 0
+        if n > MAX_BODY:
+            self.close_connection = True
+            return None
+        return self.rfile.read(n) if n else b""
+
+    def do_POST(self):
+        url = urllib.parse.urlsplit(self.path)
+        try:
+            body = self._read_body()  # drain first so keep-alive stays sane
+            if not self._authorized():
+                self._forbid()  # zero state change: nothing parsed, nothing run
+                return
+            if body is None:
+                self._json({"ok": False, "error": "body too large"}, code=413)
+                return
+            try:
+                req = json.loads(body.decode("utf-8")) if body else {}
+            except Exception:
+                req = None
+            if not isinstance(req, dict):
+                self._json({"ok": False, "error": "body must be a JSON object"}, code=400)
+                return
+            route = {
+                "/api/say": self._post_say,
+                "/api/dm": self._post_dm,
+                "/api/steer": self._post_steer,
+                "/api/mute": self._post_mute,
+                "/api/pause": self._post_pause,
+            }.get(url.path)
+            if route is None:
+                self._send(404, "text/plain; charset=utf-8", b"not found")
+                return
+            route(req)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as exc:
+            try:
+                self._send(500, "text/plain; charset=utf-8", str(exc).encode("utf-8"))
+            except Exception:
+                pass
+
+    def _bad(self, msg):
+        self._json({"ok": False, "error": msg}, code=400)
+
+    def _target_room(self, req, allow_bool_room=False):
+        """Optional "room": "<key>" in a POST body targets another room.
+        Returns a valid key or None (after sending the error response)."""
+        key = req.get("room", ROOM)
+        if allow_bool_room and isinstance(key, bool):
+            key = ROOM
+        if not isinstance(key, str) or not valid_room(key):
+            self._bad("unknown room")
+            return None
+        return key
+
+    def _finish(self, rc, out, err):
+        if rc == 0:
+            self._json({"ok": True, "result": (out or "").strip()})
+        else:
+            self._json({"ok": False, "error": (err or out or "comms.sh failed").strip()},
+                       code=502)
+
+    def _post_say(self, req):
+        text = req.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return self._bad('"text" is required')
+        key = self._target_room(req)
+        if key is None:
+            return
+        args = ["say", text]
+        files = req.get("files")
+        if isinstance(files, list):
+            joined = ",".join(f for f in files if isinstance(f, str) and f)
+            if joined:
+                args += ["--files", joined]
+        rc, out, err = run_comms(args, key)
+        self._finish(rc, out, err)
+
+    def _post_dm(self, req):
+        to = req.get("to")
+        text = req.get("text")
+        if not isinstance(to, str) or not to.strip():
+            return self._bad('"to" is required (session name or sid prefix)')
+        if not isinstance(text, str) or not text.strip():
+            return self._bad('"text" is required')
+        key = self._target_room(req)
+        if key is None:
+            return
+        rc, out, err = run_comms(["dm", to, text], key)
+        self._finish(rc, out, err)
+
+    def _post_steer(self, req):
+        text = req.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return self._bad('"text" is required')
+        to = req.get("to")
+        if to is not None and (not isinstance(to, str) or not to.strip()):
+            return self._bad('"to" must be a session id when present')
+        key = self._target_room(req)
+        if key is None:
+            return
+        # --as-viewer: this server IS the authenticated viewer producer
+        args = ["steer", "--as-viewer", to, text] if to else ["steer", "--as-viewer", "--room", text]
+        rc, out, err = run_comms(args, key)
+        if rc != 0 and "unknown command" in (err or ""):
+            # engine predates the v2 steer verb -- the server (an allowed
+            # steer producer) writes the record itself
+            ok, msg = steer_fallback(key, to, text)
+            if ok:
+                self._json({"ok": True, "result": msg})
+            else:
+                self._json({"ok": False, "error": msg}, code=502)
+            return
+        self._finish(rc, out, err)
+
+    def _post_mute(self, req):
+        sid = req.get("sid")
+        on = req.get("on", True)
+        if not isinstance(sid, str) or not sid.strip():
+            return self._bad('"sid" is required')
+        if not isinstance(on, bool):
+            return self._bad('"on" must be true or false')
+        key = self._target_room(req)
+        if key is None:
+            return
+        # comms.sh mute/unmute acts on "my sid" -- target it at the chosen
+        # session; the operator's authenticated console is the actor.
+        rc, out, err = run_comms(["mute" if on else "unmute"], key, sid=sid)
+        self._finish(rc, out, err)
+
+    def _post_pause(self, req):
+        on = req.get("on", True)
+        if not isinstance(on, bool):
+            return self._bad('"on" must be true or false')
+        sid = req.get("sid")
+        if sid is not None and (not isinstance(sid, str) or not sid.strip()):
+            return self._bad('"sid" must be a session id when present')
+        key = self._target_room(req, allow_bool_room=True)
+        if key is None:
+            return
+        verb = "pause" if on else "resume"
+        if sid:
+            rc, out, err = run_comms([verb], key, sid=sid)
+        else:
+            # room-wide, attributed to the operator identity
+            rc, out, err = run_comms([verb, "--room"], key)
+        self._finish(rc, out, err)
+
+
+# ------------------------------------------------------------------- main ----
+
+def bind():
+    if REQ_PORT:
+        candidates = [int(REQ_PORT)]
+    else:
+        candidates = list(range(7787, 7797))
+    for port in candidates:
+        try:
+            return ThreadingHTTPServer(("127.0.0.1", port), Handler), port
+        except OSError:
+            continue
+    if REQ_PORT:
+        sys.stderr.write("serve.sh: port %s is busy\n" % REQ_PORT)
+    else:
+        sys.stderr.write("serve.sh: no free port in 7787-7796\n")
+    sys.exit(1)
+
+
+def main():
+    # SIGTERM (serve.sh signal forwarding, comms.sh kill, plain `kill <pid>`)
+    # must tear down as cleanly as ctrl-c: unwind serve_forever via the same
+    # KeyboardInterrupt path so the finally block removes viewer.json and the
+    # port is freed immediately.
+    def _term(_signum, _frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, _term)
+
+    server, port = bind()
+    os.makedirs(room_dir(ROOM), exist_ok=True)
+    viewer_json = os.path.join(room_dir(ROOM), "viewer.json")
+    with open(viewer_json, "w", encoding="utf-8") as f:
+        json.dump({"pid": os.getpid(), "port": port,
+                   "started_at_ms": int(time.time() * 1000)}, f)
+
+    url = "http://localhost:%d" % port
+    print("[agent-comms] viewer for room %s -> %s  (ctrl-c to stop)" % (ROOM, url))
+    sys.stdout.flush()
+
+    if not NO_OPEN:
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", url])
+        else:
+            import webbrowser
+            webbrowser.open(url)
+
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        try:
+            server.server_close()
+        except Exception:
+            pass
+        v = read_json_file(viewer_json)
+        if v and v.get("pid") == os.getpid():
+            try:
+                os.unlink(viewer_json)
+            except OSError:
+                pass
+
+
+if __name__ == "__main__":
+    main()

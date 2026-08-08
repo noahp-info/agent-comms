@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 #
-# agent-comms viewer -- serve.sh
+# agent-comms viewer -- serve.sh (v2 launcher)
 #
-#   serve.sh [--room <key>] [--fixture] [--port <n>] [--no-open]
+#   serve.sh [--room <key>] [--fixture] [--port <n>] [--no-open] [--resident]
 #
-# Ephemeral HTTP server for the retro live-feed viewer (viewer/index.html).
+# Launcher for the viewer/operator-console server (viewer/server.py).
 # - Resolves the comms room from the current directory (or --room <key>).
 # - --fixture seeds a throwaway demo room in a mktemp state root and serves that.
 # - Probes ports 7787-7796 (first free) unless --port is given.
 # - Writes viewer.json into the room dir; serves in the foreground until killed.
+# - --resident detaches the server so it survives this shell (on-the-go access);
+#   it is still stopped by `comms.sh kill` via viewer.json.
 # - python3 stdlib only; no third-party dependencies; no network fetches.
 #
-# bash 3.2 / BSD userland compatible. Read-only against real room state
-# (the only write is viewer.json inside the room's own state dir).
+# bash 3.2 / BSD userland compatible.
 
 set -uo pipefail
 
@@ -22,15 +23,18 @@ fi
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 HTML_FILE="$SCRIPT_DIR/index.html"
+SERVER_PY="$SCRIPT_DIR/server.py"
 
 usage() {
   cat <<'USAGE'
-usage: serve.sh [--room <key>] [--fixture] [--port <n>] [--no-open]
+usage: serve.sh [--room <key>] [--fixture] [--port <n>] [--no-open] [--resident]
 
   --room <key>   serve an explicit room key instead of resolving from cwd
   --fixture      seed a throwaway demo room (mktemp) and serve that instead
   --port <n>     bind this exact port instead of probing 7787-7796
   --no-open      do not open the page in a browser
+  --resident     keep the server running after this shell exits
+                 (stop it with: comms.sh kill)
 USAGE
 }
 
@@ -38,6 +42,7 @@ ROOM=""
 FIXTURE=0
 PORT=""
 NO_OPEN=0
+RESIDENT=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -51,6 +56,8 @@ while [ $# -gt 0 ]; do
       PORT="$2"; shift 2 ;;
     --no-open)
       NO_OPEN=1; shift ;;
+    --resident)
+      RESIDENT=1; shift ;;
     -h|--help)
       usage; exit 0 ;;
     *)
@@ -63,8 +70,24 @@ case "$PORT" in
   *) echo "serve.sh: --port must be a number" >&2; exit 1 ;;
 esac
 
+if [ "$FIXTURE" -eq 1 ] && [ "$RESIDENT" -eq 1 ]; then
+  echo "serve.sh: --resident cannot be combined with --fixture (fixture state is torn down when serve.sh exits)" >&2
+  exit 1
+fi
+
 [ -f "$HTML_FILE" ] || { echo "serve.sh: missing $HTML_FILE" >&2; exit 1; }
+[ -f "$SERVER_PY" ] || { echo "serve.sh: missing $SERVER_PY" >&2; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "serve.sh: python3 is required" >&2; exit 1; }
+
+# Engine location, for the operator write endpoints (POST /api/say etc.).
+# Repo layout: viewer/../bin/comms.sh; installed: scripts/comms-viewer/../comms.sh.
+COMMS_SH=""
+for c in "$SCRIPT_DIR/../bin/comms.sh" "$SCRIPT_DIR/../comms.sh"; do
+  if [ -f "$c" ]; then
+    COMMS_SH="$(cd "$(dirname "$c")" && pwd)/$(basename "$c")"
+    break
+  fi
+done
 
 STATE_DIR="${COMMS_STATE_DIR:-$HOME/.claude/.state/comms}"
 SESSIONS_DIR="${COMMS_SESSIONS_DIR:-$HOME/.claude/sessions}"
@@ -104,11 +127,23 @@ FIX_PIDS=""
 CHATTER_PID=""
 MSGS=""
 REPO_ROOT=""
+SRV_PID=""
+GOT_SIG=0
 
 cleanup() {
+  [ -n "$SRV_PID" ] && kill "$SRV_PID" 2>/dev/null
   [ -n "$CHATTER_PID" ] && kill "$CHATTER_PID" 2>/dev/null
   for p in $FIX_PIDS; do kill "$p" 2>/dev/null; done
   [ -n "$FIX_ROOT" ] && rm -rf "$FIX_ROOT"
+}
+
+# bash defers traps while a foreground child runs, so the server MUST be a
+# background child we `wait` on: a trapped SIGTERM/SIGINT to serve.sh's own
+# pid then interrupts the wait, we forward the signal to server.py, and the
+# EXIT trap tears down the fixture. (bash 3.2 compatible.)
+forward_signal() {
+  GOT_SIG=1
+  [ -n "$SRV_PID" ] && kill "$SRV_PID" 2>/dev/null
 }
 
 # fmsg <ts> <sid> <name> <pid> <branch> <kind> <files_json> <text> [to_sid]
@@ -123,6 +158,9 @@ ago() { echo $((NOW_MS - $1 * 60000)); }
 
 seed_fixture() {
   FIX_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/agent-comms-fixture.XXXXXX") || exit 1
+  # Physical path (no symlinks / doubled slashes) so every consumer -- the
+  # server, comms.sh's cwd-cache, and subprocess $PWD -- sees one spelling.
+  FIX_ROOT=$(cd "$FIX_ROOT" && pwd -P) || exit 1
   STATE_DIR="$FIX_ROOT/state"
   SESSIONS_DIR="$FIX_ROOT/sessions"
   NAMES_FILE="$FIX_ROOT/session-names.jsonl"
@@ -214,7 +252,8 @@ seed_fixture() {
 # ------------------------------------------------------------------- main ----
 
 if [ "$FIXTURE" -eq 1 ]; then
-  trap cleanup EXIT INT TERM
+  trap forward_signal INT TERM
+  trap cleanup EXIT
   seed_fixture
 else
   if [ -z "$ROOM" ]; then
@@ -234,294 +273,73 @@ export AC_HTML="$HTML_FILE"
 export AC_PORT="$PORT"
 export AC_NO_OPEN="$NO_OPEN"
 export AC_FIXTURE="$FIXTURE"
+export AC_COMMS_SH="$COMMS_SH"
 
-python3 - <<'PYEOF'
-import json
-import os
-import subprocess
-import sys
-import time
-import urllib.parse
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+if [ "$RESIDENT" -eq 1 ]; then
+  # Detached mode: the server outlives this shell. It writes viewer.json with
+  # its own pid, so `comms.sh kill` still stops it. The server never opens the
+  # browser itself (stdout is discarded); we open once it is up.
+  export AC_NO_OPEN=1
+  nohup python3 "$SERVER_PY" >/dev/null 2>&1 &
+  SRV_PID=$!
+  disown 2>/dev/null || true
 
-STATE_DIR = os.environ["AC_STATE_DIR"]
-ROOM = os.environ["AC_ROOM"]
-SESSIONS_DIR = os.environ["AC_SESSIONS_DIR"]
-NAMES_FILE = os.environ["AC_NAMES_FILE"]
-HTML_FILE = os.environ["AC_HTML"]
-REQ_PORT = os.environ.get("AC_PORT", "")
-NO_OPEN = os.environ.get("AC_NO_OPEN") == "1"
-
-ROOM_DIR = os.path.join(STATE_DIR, ROOM)
-MSGS = os.path.join(ROOM_DIR, "messages.jsonl")
-CACHE = os.path.join(STATE_DIR, "cwd-cache.tsv")
-
-
-def read_json_file(path):
-    try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            return json.load(f)
-    except Exception:
-        return None
-
-
-def pid_alive(pid):
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except Exception:
-        return False
-
-
-def load_names():
-    names = {}
-    try:
-        with open(NAMES_FILE, encoding="utf-8", errors="replace") as f:
-            for line in f:
-                try:
-                    o = json.loads(line)
-                except Exception:
-                    continue
-                sid = o.get("session_id") or o.get("sessionId")
-                if sid and o.get("name"):
-                    names[sid] = o["name"]
-    except OSError:
-        pass
-    return names
-
-
-def cwd_room(cwd, repo_root):
-    """Resolve a session cwd to a room key: cwd-cache first, repo-root prefix second."""
-    try:
-        with open(CACHE, encoding="utf-8", errors="replace") as f:
-            for line in f:
-                parts = line.rstrip("\n").split("\t")
-                if len(parts) >= 2 and parts[0] == cwd:
-                    return parts[1]
-    except OSError:
-        pass
-    if repo_root:
-        rr = repo_root.rstrip("/")
-        if cwd == rr or cwd.startswith(rr + "/"):
-            return ROOM
-    return None
-
-
-def branch_map():
-    """sid -> last seen branch, from the tail of the feed (read-only, bounded)."""
-    m = {}
-    try:
-        size = os.path.getsize(MSGS)
-        with open(MSGS, "rb") as f:
-            if size > 524288:
-                f.seek(size - 524288)
-                f.readline()  # drop partial line
-            for raw in f:
-                try:
-                    o = json.loads(raw)
-                except Exception:
-                    continue
-                if isinstance(o, dict) and o.get("session_id") and o.get("branch"):
-                    m[o["session_id"]] = o["branch"]
-    except OSError:
-        pass
-    return m
-
-
-def roster():
-    room = read_json_file(os.path.join(ROOM_DIR, "room.json")) or {}
-    repo_root = room.get("repo_root", "")
-    names = load_names()
-    branches = branch_map()
-    out = []
-    try:
-        entries = sorted(os.listdir(SESSIONS_DIR))
-    except OSError:
-        entries = []
-    for fn in entries:
-        if not fn.endswith(".json"):
-            continue
-        o = read_json_file(os.path.join(SESSIONS_DIR, fn))
-        if not isinstance(o, dict):
-            continue
-        try:
-            pid = int(o.get("pid") or fn[:-5])
-        except (TypeError, ValueError):
-            continue
-        if not pid_alive(pid):
-            continue
-        cwd = o.get("cwd") or ""
-        if cwd_room(cwd, repo_root) != ROOM:
-            continue
-        sid = o.get("sessionId") or o.get("session_id") or ""
-        status = o.get("status") if o.get("status") in ("busy", "idle") else "busy"
-        name = names.get(sid) or o.get("name") or ("sid:" + sid[:8] if sid else "pid:%d" % pid)
-        out.append({
-            "name": name,
-            "branch": branches.get(sid, ""),
-            "status": status,
-            "session_id": sid,
-            "pid": pid,
-        })
-    out.sort(key=lambda s: (s["status"] != "busy", s["name"].lower()))
-    return out
-
-
-def messages(since):
-    resp = {"next": 0, "rotated": False, "lines": []}
-    try:
-        size = os.path.getsize(MSGS)
-    except OSError:
-        return resp
-    if since < 0:
-        since = 0
-    if since > size:
-        resp["rotated"] = True
-        since = 0
-    start = since
-    CAP = 2 * 1024 * 1024
-    skip_partial = False
-    if size - start > CAP:
-        start = size - CAP
-        skip_partial = True
-    try:
-        with open(MSGS, "rb") as f:
-            f.seek(start)
-            if skip_partial:
-                start += len(f.readline())
-            buf = f.read(size - start)
-    except OSError:
-        resp["next"] = since
-        return resp
-    lines = []
-    pos = 0
-    while True:
-        nl = buf.find(b"\n", pos)
-        if nl == -1:
-            break  # trailing partial (torn) line: leave for next poll
-        raw = buf[pos:nl]
-        pos = nl + 1
-        try:
-            o = json.loads(raw)
-            if isinstance(o, dict):
-                lines.append(o)
-        except Exception:
-            pass  # torn/corrupt line: silently dropped
-    resp["next"] = start + pos
-    resp["lines"] = lines
-    return resp
-
-
-class Handler(BaseHTTPRequestHandler):
-    server_version = "agent-comms-viewer/1.0"
-    protocol_version = "HTTP/1.1"
-
-    def log_message(self, *args):
-        pass
-
-    def _send(self, code, ctype, body):
-        self.send_response(code)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def _json(self, obj):
-        self._send(200, "application/json; charset=utf-8", json.dumps(obj).encode("utf-8"))
-
-    def do_GET(self):
-        url = urllib.parse.urlsplit(self.path)
-        try:
-            if url.path in ("/", "/index.html"):
-                with open(HTML_FILE, "rb") as f:
-                    self._send(200, "text/html; charset=utf-8", f.read())
-            elif url.path == "/api/room":
-                room = read_json_file(os.path.join(ROOM_DIR, "room.json")) or {"room_key": ROOM}
-                flags = {
-                    "paused": os.path.exists(os.path.join(ROOM_DIR, "paused")),
-                    "paused_sids": [],
-                    "muted_sids": [],
-                }
-                try:
-                    fns = os.listdir(ROOM_DIR)
-                except OSError:
-                    fns = []
-                for fn in fns:
-                    if fn.startswith("pause-"):
-                        flags["paused_sids"].append(fn[len("pause-"):])
-                    elif fn.startswith("muted-"):
-                        flags["muted_sids"].append(fn[len("muted-"):])
-                out = dict(room)
-                out["flags"] = flags
-                self._json(out)
-            elif url.path == "/api/roster":
-                self._json(roster())
-            elif url.path == "/api/messages":
-                q = urllib.parse.parse_qs(url.query)
-                try:
-                    since = int(q.get("since", ["0"])[0])
-                except ValueError:
-                    since = 0
-                self._json(messages(since))
-            else:
-                self._send(404, "text/plain; charset=utf-8", b"not found")
-        except (BrokenPipeError, ConnectionResetError):
-            pass
-        except Exception as exc:  # never crash the server on a bad request
-            try:
-                self._send(500, "text/plain; charset=utf-8", str(exc).encode("utf-8"))
-            except Exception:
-                pass
-
-
-def bind():
-    if REQ_PORT:
-        candidates = [int(REQ_PORT)]
-    else:
-        candidates = list(range(7787, 7797))
-    for port in candidates:
-        try:
-            return ThreadingHTTPServer(("127.0.0.1", port), Handler), port
-        except OSError:
-            continue
-    if REQ_PORT:
-        sys.stderr.write("serve.sh: port %s is busy\n" % REQ_PORT)
-    else:
-        sys.stderr.write("serve.sh: no free port in 7787-7796\n")
-    sys.exit(1)
-
-
-server, port = bind()
-os.makedirs(ROOM_DIR, exist_ok=True)
-viewer_json = os.path.join(ROOM_DIR, "viewer.json")
-with open(viewer_json, "w", encoding="utf-8") as f:
-    json.dump({"pid": os.getpid(), "port": port, "started_at_ms": int(time.time() * 1000)}, f)
-
-url = "http://localhost:%d" % port
-print("[agent-comms] viewer for room %s -> %s  (ctrl-c to stop)" % (ROOM, url))
-sys.stdout.flush()
-
-if not NO_OPEN:
-    if sys.platform == "darwin":
-        subprocess.Popen(["open", url])
-    else:
-        import webbrowser
-        webbrowser.open(url)
-
+  VJ="$STATE_DIR/$ROOM/viewer.json"
+  PORT_FOUND=""
+  i=0
+  while [ "$i" -lt 50 ]; do
+    PORT_FOUND=$(AC_VJ="$VJ" AC_SRV_PID="$SRV_PID" python3 -c 'import json,os
 try:
-    server.serve_forever()
-except KeyboardInterrupt:
-    pass
-finally:
-    v = read_json_file(viewer_json)
-    if v and v.get("pid") == os.getpid():
-        try:
-            os.unlink(viewer_json)
-        except OSError:
-            pass
-PYEOF
+    v = json.load(open(os.environ["AC_VJ"]))
+    print(v["port"] if int(v.get("pid") or 0) == int(os.environ["AC_SRV_PID"]) else "")
+except Exception:
+    print("")' 2>/dev/null)
+    [ -n "$PORT_FOUND" ] && break
+    kill -0 "$SRV_PID" 2>/dev/null || break
+    sleep 0.2
+    i=$((i + 1))
+  done
+
+  if [ -z "$PORT_FOUND" ]; then
+    echo "serve.sh: resident server failed to start (is the port range 7787-7796 free?)" >&2
+    kill "$SRV_PID" 2>/dev/null
+    exit 1
+  fi
+
+  URL="http://localhost:$PORT_FOUND"
+  echo "[agent-comms] resident viewer for room $ROOM -> $URL  (pid $SRV_PID; stop with: comms.sh kill)"
+  if [ "$NO_OPEN" -eq 0 ]; then
+    if [ "$(uname)" = "Darwin" ]; then
+      open "$URL" 2>/dev/null || true
+    else
+      python3 -c 'import sys, webbrowser; webbrowser.open(sys.argv[1])' "$URL" 2>/dev/null || true
+    fi
+  fi
+  exit 0
+fi
+
+# Foreground: serve until killed (ctrl-c, SIGTERM/SIGINT to either pid, or
+# `comms.sh kill` via viewer.json).
+if [ "$FIXTURE" -eq 1 ]; then
+  # Fixture teardown must run, so serve.sh stays alive: run the server as a
+  # background child and wait. Signals to serve.sh's pid interrupt the wait,
+  # forward_signal relays them to the child, and the loop re-waits until the
+  # child has actually exited; then the EXIT trap removes the mktemp root.
+  python3 "$SERVER_PY" &
+  SRV_PID=$!
+  # Close the race where a signal landed before the child pid was recorded.
+  [ "$GOT_SIG" -eq 1 ] && kill "$SRV_PID" 2>/dev/null
+  RC=0
+  while :; do
+    wait "$SRV_PID"
+    RC=$?
+    kill -0 "$SRV_PID" 2>/dev/null || break
+  done
+  SRV_PID=""
+  exit "$RC"
+else
+  # No fixture state to tear down: exec so serve.sh's pid IS the server's pid
+  # and every signal (ctrl-c, kill, comms.sh kill) reaches server.py directly;
+  # server.py handles SIGINT/SIGTERM and removes viewer.json itself.
+  exec python3 "$SERVER_PY"
+fi

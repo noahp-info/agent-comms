@@ -46,6 +46,17 @@
       ]
     }
   ],
+  "Stop": [
+    {
+      "hooks": [
+        {
+          "type": "command",
+          "command": "$HOME/.claude/scripts/comms.sh hook-stop",
+          "timeout": 10
+        }
+      ]
+    }
+  ],
   "SessionEnd": [
     {
       "hooks": [

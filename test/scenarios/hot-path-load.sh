@@ -10,6 +10,10 @@
 #     an enumeration of every match
 #   * the `overlap` feed record's files array is capped at 10 entries
 #   * positive controls: the warning AND the injection actually fired
+#   * hook-stop — sync, fires on EVERY stop — stays under the same 120ms
+#     budget against the loaded rig, and its awaiting-input status lands
+. "$HARNESS_DIR/lib/v2.sh"
+
 scenario_run() {
   standard_repo
   A=$(spawn_session alice "$REPO")
@@ -154,4 +158,17 @@ PY
     fail "touches TSV still contains entries older than the 60-min matching window after prune"
   fi
   grep -q 'backend/billing/one_more.ts' "$btsv" || fail "the just-touched path must survive the prune"
+
+  # ---- hook-stop under load ------------------------------------------------
+  # Stop is a sync hook that fires on every stop. Against the same loaded rig
+  # (fat feed, big TSVs) a quiet stop must still: check bob's steer inbox
+  # (empty), dedup against his latest feed record, and append ONE
+  # awaiting-input status — all under the 120ms hot-path budget. Bob's latest
+  # feed record is the touch appended just above, so the status genuinely
+  # lands in the loaded feed (positive control, not a dedup no-op).
+  advance_ms 1000
+  elapsed_ms 120 hook_stop "$B" "$REPO"
+  expect_ok "hook-stop under load"
+  assert_empty "${HOOK_OUT:-}" "quiet stop must be silent on stdout"
+  assert_eq "$(awaiting_count "$B")" 1 "awaiting-input status lands in the loaded feed"
 }

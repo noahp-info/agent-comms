@@ -1,8 +1,15 @@
-<!-- agent-comms retro live viewer — single file, all assets inline, no network beyond same-origin /api -->
+<!-- agent-comms retro live viewer v2 — operator console. Single file, all assets inline (sounds + icons are data URIs), no network beyond same-origin /api -->
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0a246a">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="comms">
 <title>agent-comms — Buddy List</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2020%2020'%3E%3Crect%20width='20'%20height='20'%20fill='%230a246a'/%3E%3Cg%20stroke='%23ffd200'%20stroke-width='2.6'%20stroke-linecap='round'%20fill='none'%3E%3Ccircle%20cx='10'%20cy='4'%20r='2.3'%20fill='%23ffd200'%20stroke='none'/%3E%3Cpath%20d='M10%206.5%20L10%2011'/%3E%3Cpath%20d='M10%207.5%20L4.7%205.6'/%3E%3Cpath%20d='M10%207.5%20L15.3%209.8'/%3E%3Cpath%20d='M10%2011%20L6%2016.2'/%3E%3Cpath%20d='M10%2011%20L14.3%2014.6'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="apple-touch-icon" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMAAAADACAIAAADdvvtQAAADWUlEQVR42u3d23HkMAwEQHw7jotuw72EfCncihQfg66aAEShi5YFUFs/fz4ij1NugQAkAAlAApAIQAKQACQAiQAkAAlAApAIQALQ2vz+dYsA+obL/8SNAuiJG5IAmkYHI4Dm6GluqNDBCKAj9PQ0VPQwBNBBeroZKnoYAggggLL09DFU9DAEEEAAJerpYAgggAACCKBUPfGGAAIIIIAAAggggAACCCCATtOTbcgORA9AAAEEEEAAAQQQQAABBJBuPEAD9QYIoGk1BgigOdU1Ew3QhLoCBNCcojoXBtDqItGTA2hLtQACaLRs9AA0WkJ6ABqtJT13AzrhHyJ67EATaowOQKP1pgegCbVHByCdCm+iAQLIJgQQQwAlzgMBBFAmI4AMwAOUdSoDIIB6SQLI2S6SGhwsxAggkgAiCaOws/E2JIBsSACR1FKSr7RiBBBJAJF0KaOOL09tSADZkADCKEISQB+jIwCZYgMIoDsZAWSwHyCni/YxAigH0BZDAEUBWm8IIIAA2groQIgAXQnoHEYAXQzoBEkAJQDayAigHEC7JAGUBmglIztQLKA1kgDKB/QqI4C6AHpJEkDtAE1k5E10X0BTLgkggJ5fmG48QM+v0DwQQA+v00QiQF9fs6F6gHydAyCAAAIIIIAAunkmGiB6GAJodxcTIHoYAuiAkS6A6GEIoN2zyQDRwxBAbY7XABSox6/10MMQQAcACjZU9DAE0AV6Ug0VPRgBdBmgJENFD0MA3acnxlDRwxBAKybFGGoE6KXqMtQC0Kt1ZSgc0JqiMpQJaGU5bUUAjVaRoShAW+rHUNEzWLnmhoqe8bL53XiARgvW1lDRM6tUPQ0VPcd+L/wKQ0XPmd8Lv8UQQK/Upo+houe6eRKA8vX0MVQefRhqBOjGGgDkjxdDEYCuvvUA0XOcIYCSH32yF9IXkOW0AxT5+sQORM/+pQHU7olh7gIB6rv9TFkjQN31jKzUm2h6htYLUN9Hn/FV68bT83zt5oH88Xp4B0wk0vP1DXGsZwOgpAP/AAEEkA6RnA+IHoD0hgACSHoCUkuAPvQA1LetCBBA0q8br4QAhfSlAdKXltBzYVf0pQESAUgAEoAEIBGABCABSAASAUgAEoAEIBGABCABSACSxvkHKwpL+ZlaeOcAAAAASUVORK5CYII=">
+<link rel="manifest" id="manifestLink" href="data:application/manifest+json;base64,eyJuYW1lIjoiYWdlbnQtY29tbXMiLCJzaG9ydF9uYW1lIjoiY29tbXMiLCJkaXNwbGF5Ijoic3RhbmRhbG9uZSJ9">
 <style>
   /* ------------------------------------------------ era base ------------- */
   * { margin:0; padding:0; box-sizing:border-box; }
@@ -116,6 +123,7 @@
     padding:2px 6px; white-space:nowrap; overflow:hidden;
   }
   .statusbar .grow { flex:1; }
+  .statusbar .cell.offline { color:#a00000; font-weight:bold; }
 
   button.b98 {
     font-family:inherit; font-size:11px; color:#000;
@@ -129,6 +137,22 @@
     padding:4px 9px 2px 11px;
   }
   button.b98[disabled] { color:#808080; text-shadow:1px 1px 0 #fff; }
+
+  /* ------------------------------------------------ dropdown menus ------- */
+  #menuPop {
+    position:fixed; z-index:950; display:none; min-width:180px;
+    background:#d4d0c8;
+    box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #fff,
+                inset -2px -2px #808080, inset 2px 2px #dfdfdf,
+                2px 2px 6px rgba(0,0,0,.4);
+    padding:2px; user-select:none;
+  }
+  #menuPop .mi { padding:4px 18px 4px 24px; white-space:nowrap; position:relative; }
+  #menuPop .mi:hover { background:#0a246a; color:#fff; }
+  #menuPop .mi.checked::before { content:"\2713"; position:absolute; left:8px; }
+  #menuPop .mi.dis { color:#808080; text-shadow:1px 1px 0 #fff; }
+  #menuPop .mi.dis:hover { background:none; color:#808080; }
+  #menuPop .msep { height:2px; margin:3px 2px; box-shadow: inset 0 1px #808080, inset 0 -1px #fff; }
 
   /* ------------------------------------------------ buddy list ----------- */
   #buddyWin { left:22px; top:18px; width:205px; height:calc(100% - 48px); min-height:430px; }
@@ -153,10 +177,11 @@
     margin-right:1px; position:relative; top:1px; color:#404040;
   }
   .tab.active { padding:4px 14px 3px; font-weight:bold; color:#000; z-index:2; }
-  #buddyTree {
+  #buddyTree, #roomPane {
     flex:1; overflow-y:scroll; overflow-x:hidden; /* scroll (not auto): the beveled gutter is part of the chrome, always visible */
     margin:0 1px; padding:3px 2px;
   }
+  #roomPane { display:none; }
   .bgroup { font-weight:bold; padding:2px 2px 1px; white-space:nowrap; }
   .bgroup .arrow { display:inline-block; width:10px; }
   .buddy { padding:1px 2px 1px 16px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
@@ -164,11 +189,27 @@
   .buddy .bname { color:#000; }
   .buddy.idle .bname, .buddy.offline .bname { color:#808080; }
   .buddy .bidle { color:#808080; font-size:10px; }
+  .buddy .bmark { display:inline-block; width:11px; height:11px; vertical-align:-1px; margin-left:3px; }
+  .buddy.awaiting .bname { color:#7a6000; font-style:italic; }
+  .buddy.selected, .buddy.selected .bname, .buddy.selected .bidle { background:#0a246a; color:#fff; }
   .bbranch {
     padding:0 2px 2px 33px; font-size:10px; font-style:italic; color:#6a6a6a;
     white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
   }
+  .baway {
+    padding:0 2px 2px 33px; font-size:10px; font-style:italic; color:#8a7000;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  }
   .buddy:hover, .buddy:hover .bname { background:#0a246a; color:#fff; }
+  .roomrow { padding:4px 6px 5px; border-bottom:1px dotted #b8b4aa; }
+  .roomrow .rkey { font-weight:bold; }
+  .roomrow .rroot { display:block; color:#6a6a6a; font-size:10px; font-family:"Courier New",Courier,monospace;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .roomrow .rlive { color:#007000; font-size:10px; }
+  .roomrow.cur .rkey::after { content:" \2713"; color:#007000; }
+  .roomrow:hover { background:#0a246a; }
+  .roomrow:hover .rkey, .roomrow:hover .rroot, .roomrow:hover .rlive { color:#fff; }
+  .roomnote { padding:6px 4px; color:#6a6a6a; font-style:italic; }
   #buddyTools {
     flex:none; display:flex; gap:3px; padding:4px 3px 2px; align-items:center;
   }
@@ -190,24 +231,25 @@
   #ticker .up { color:#007000; font-weight:bold; }
   #tickerNote { flex:none; font-size:9px; color:#404040; padding:1px 4px 0; white-space:nowrap; overflow:hidden; }
 
-  /* ------------------------------------------------ IM window ------------ */
+  /* ------------------------------------------------ IM windows ----------- */
   #imWin { left:252px; top:34px; width:604px; height:calc(100% - 76px); min-height:430px; min-width:420px; }
-  #feed {
+  .imchild { width:470px; height:400px; min-width:330px; min-height:300px; }
+  .imfeed, #feed {
     flex:1; overflow-y:scroll; margin:0 1px; /* scroll (not auto): keep the classic gutter visible even when empty */
     padding:5px 7px; background:#fff;
     font-family:Arial, Helvetica, sans-serif; font-size:12px; line-height:1.45;
   }
-  #feed .msg { margin:1px 0; word-wrap:break-word; }
-  #feed .sn { font-weight:bold; }
-  #feed .ts { color:#7f7f7f; font-size:10px; }
-  #feed .sys { color:#808080; font-style:italic; font-size:11px; }
-  #feed .touch { color:#8a8a8a; font-style:italic; font-size:11px; }
-  #feed .touch code, #feed .refiles code, .bbranch code {
+  .imfeed .msg, #feed .msg { margin:1px 0; word-wrap:break-word; }
+  .imfeed .sn, #feed .sn { font-weight:bold; }
+  .imfeed .ts, #feed .ts { color:#7f7f7f; font-size:10px; }
+  .imfeed .sys, #feed .sys { color:#808080; font-style:italic; font-size:11px; }
+  .imfeed .touch, #feed .touch { color:#8a8a8a; font-style:italic; font-size:11px; }
+  .imfeed .touch code, #feed .touch code, .imfeed .refiles code, #feed .refiles code, .bbranch code, .ifield code {
     font-family:"Courier New", Courier, monospace; font-size:10px; font-style:normal;
   }
-  #feed .refiles { color:#7f7f7f; font-size:10px; padding-left:14px; }
-  #feed .away { color:#606060; font-style:italic; }
-  #feed .dmtag { color:#a00000; font-size:10px; font-weight:bold; }
+  .imfeed .refiles, #feed .refiles { color:#7f7f7f; font-size:10px; padding-left:14px; }
+  .imfeed .away, #feed .away { color:#606060; font-style:italic; }
+  .imfeed .dmtag, #feed .dmtag { color:#a00000; font-size:10px; font-weight:bold; }
   .dmmsg { background:#fdf3d8; }
 
   .warnbox {
@@ -221,7 +263,29 @@
   .warnbox .wtitle { color:#c00000; font-weight:bold; letter-spacing:.4px; }
   .warnbox .wlevel { color:#808080; font-size:10px; font-style:italic; margin-top:2px; }
 
-  #fmtbar {
+  /* operator steer — authoritative, visually distinct from agent chatter */
+  .steerbox {
+    margin:4px 0; padding:5px 7px 5px 30px; position:relative;
+    background:#dce9ff;
+    border:1px solid #000080;
+    box-shadow: inset 1px 1px #fff, 1px 1px 0 #404040;
+    font-family:Tahoma, Verdana, sans-serif; font-size:11px;
+  }
+  .steerbox .sicon { position:absolute; left:7px; top:6px; width:16px; height:16px; }
+  .steerbox .stitle { color:#000080; font-weight:bold; letter-spacing:.4px; }
+  .steerbox .starget { color:#404040; font-size:10px; }
+  .steerbox .sbody { font-family:Arial, Helvetica, sans-serif; font-size:12px; margin-top:2px; color:#000; }
+
+  /* awaiting-input stopping point — classic away-message treatment */
+  .awaitline {
+    margin:3px 0; padding:3px 6px 3px 26px; position:relative;
+    background:#ffffe1; border:1px dotted #a09000;
+    color:#6a5c00; font-style:italic; font-size:11px;
+    font-family:Tahoma, Verdana, sans-serif;
+  }
+  .awaitline .aicon { position:absolute; left:6px; top:4px; width:14px; height:14px; }
+
+  #fmtbar, .fmtbar {
     flex:none; display:flex; gap:2px; padding:3px 2px 2px; align-items:center;
     border-top:1px solid #fff; margin-top:2px;
   }
@@ -234,15 +298,16 @@
   }
   .fbtn b, .fbtn i, .fbtn u { font-size:11px; }
   .fsep { width:2px; height:18px; box-shadow: inset 1px 0 #808080, inset -1px 0 #fff; margin:0 2px; }
-  #composer {
-    flex:none; height:52px; margin:0 1px;
+  textarea.composer {
+    flex:none; height:52px; margin:0 1px; resize:none; border:none; outline:none;
     background:#fff; overflow-y:auto;
     box-shadow: inset -1px -1px #fff, inset 1px 1px #808080,
                 inset -2px -2px #dfdfdf, inset 2px 2px #404040;
-    padding:4px 6px; color:#808080; font-style:italic;
+    padding:4px 6px; color:#000;
     font-family:Arial, Helvetica, sans-serif; font-size:12px;
   }
-  #sendRow {
+  textarea.composer::placeholder { color:#8f8f8f; font-style:italic; }
+  .sendrow {
     flex:none; display:flex; align-items:stretch; gap:6px; padding:4px 2px 2px;
   }
   .bigbtn {
@@ -260,13 +325,38 @@
   .bigbtn.dim { color:#808080; text-shadow:1px 1px 0 #fff; }
   .bigbtn.dim svg { opacity:.45; filter:grayscale(1); }
   .bigbtn .blabel u { text-decoration:underline; }
-  #sendBtn { margin-left:auto; width:64px; }
-  #sendBtn .sendword { color:#7a0000; font-weight:bold; font-size:12px; }
-  #meter { display:flex; gap:1px; margin-top:2px; }
-  #meter i {
+  .bigbtn.sendbtn { margin-left:auto; width:64px; }
+  .bigbtn.sendbtn .sendword { color:#7a0000; font-weight:bold; font-size:12px; }
+  .bigbtn.steerbtn .steerword { color:#000080; font-weight:bold; }
+  .meter { display:flex; gap:1px; margin-top:2px; }
+  .meter i {
     width:7px; height:4px; display:block;
     box-shadow: inset 0 0 0 1px #404040;
   }
+
+  /* ------------------------------------------------ info window ---------- */
+  #infoWin { width:330px; left:320px; top:110px; display:none; }
+  #infoWin .ibody { padding:6px 4px 4px; }
+  .ifield {
+    background:#fff;
+    box-shadow: inset -1px -1px #fff, inset 1px 1px #808080,
+                inset -2px -2px #dfdfdf, inset 2px 2px #404040;
+    padding:6px 8px; font-size:11px; line-height:1.7;
+    max-height:280px; overflow-y:auto;
+  }
+  .ifield .irow b { display:inline-block; min-width:78px; font-weight:bold; }
+  .ifield .ihead { font-size:13px; font-weight:bold; color:#0a246a; padding-bottom:2px; }
+  .ifield .iaway { color:#8a7000; font-style:italic; }
+  #infoWin .drow { display:flex; justify-content:flex-end; padding:6px 4px 4px; gap:6px; }
+  #infoWin .drow button { min-width:64px; }
+
+  /* ------------------------------------------------ setup window --------- */
+  #setupWin { width:300px; left:200px; top:170px; display:none; }
+  #setupWin .sbody { padding:10px 10px 6px; line-height:2; }
+  #setupWin .drow { display:flex; justify-content:flex-end; padding:6px 8px 6px; gap:6px; }
+  #setupWin .drow button { min-width:64px; }
+  #setupWin label { user-select:none; }
+  #setupWin .shint { color:#606060; font-size:10px; font-style:italic; line-height:1.4; padding-top:4px; }
 
   /* ------------------------------------------------ dialog --------------- */
   #dlgShade { position:fixed; inset:0; display:none; z-index:900; }
@@ -281,7 +371,67 @@
   #dlg .drow button { min-width:72px; }
 
   .offscreen { position:absolute; left:-9999px; }
+
+  /* ------------------------------------------------ mobile / PWA --------- */
+  #mobileBar { display:none; }
+  @media (max-width: 700px) {
+    #mobileBar {
+      display:flex; position:fixed; top:0; left:0; right:0; height:44px; z-index:800;
+      background:#d4d0c8;
+      box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #fff,
+                  inset -2px -2px #808080, inset 2px 2px #dfdfdf;
+      align-items:center; gap:4px; padding:0 6px;
+    }
+    #mobileBar button.b98 { min-height:40px; min-width:96px; font-size:12px; }
+    #mobileBar .mbtitle {
+      flex:1; text-align:right; font-weight:bold; font-size:11px;
+      overflow:hidden; white-space:nowrap; text-overflow:ellipsis; padding-left:4px;
+    }
+    .win { min-width:0 !important; min-height:0 !important; }
+    #buddyWin, #imWin {
+      left:0 !important; top:44px !important;
+      width:100% !important; height:calc(100% - 44px) !important;
+    }
+    body.m-buddies #imWin { display:none; }
+    body:not(.m-buddies) #buddyWin { display:none; }
+    .win.imchild, #infoWin {
+      position:fixed;
+      left:0 !important; top:0 !important;
+      width:100% !important; height:100% !important;
+      z-index:850 !important; /* beat the fixed switcher bar; full-screen sheets tie -> DOM order (newest on top) */
+    }
+    #infoWin .ifield { max-height:none; flex:1; }
+    #infoWin .ibody { flex:1; display:flex; flex-direction:column; }
+    .imchild .titlebar, #infoWin .titlebar { height:44px; }
+    .imchild .tbtn, #infoWin .tbtn { width:44px; height:40px; font-size:15px; line-height:38px; }
+    .buddy { min-height:40px; display:flex; align-items:center; font-size:13px; }
+    .buddy .bicon { width:16px; height:16px; flex:none; }
+    .bbranch, .baway { font-size:11px; }
+    .roomrow { min-height:44px; padding:8px; font-size:12px; }
+    .tab { padding:12px 16px 11px; }
+    .tab.active { padding:13px 18px 12px; }
+    .menubar span { padding:12px 10px; }
+    .menubar .mright { display:none; }
+    #menuPop .mi { padding:10px 18px 10px 26px; font-size:13px; }
+    .bigbtn { min-height:44px; min-width:54px; }
+    .bigbtn.sendbtn { min-width:72px; }
+    .toolbtn { width:44px; height:40px; }
+    button.b98 { min-height:40px; }
+    textarea.composer { height:64px; font-size:14px; }
+    #feed, .imfeed { font-size:14px; }
+    #fmtbar, .fmtbar { display:none; }
+    .bigbtn.dim { display:none; } /* decorative Expressions/Games yield tap room */
+    #buddyAd { height:44px; }
+    #dlg { width:92%; left:4%; }
+    #setupWin { width:92%; left:4% !important; top:120px !important; }
+  }
 </style>
+
+<div id="mobileBar">
+  <button class="b98" id="mbBuddies">Buddies</button>
+  <button class="b98" id="mbRoom">Room</button>
+  <span class="mbtitle" id="mbTitle">agent-comms</span>
+</div>
 
 <div id="desktop">
 
@@ -299,7 +449,7 @@
       <span class="tbtn">&#8211;</span><span class="tbtn">&#9633;</span><span class="tbtn" id="buddyClose">&#10005;</span>
     </div>
     <div class="menubar">
-      <span><u>M</u>y Comms</span><span><u>P</u>eople</span><span><u>H</u>elp</span>
+      <span id="menuMyComms"><u>M</u>y Comms</span><span id="menuPeople"><u>P</u>eople</span><span id="menuHelp"><u>H</u>elp</span>
     </div>
     <div id="buddyAd">
       <div class="ad1">AGENT&#8211;COMMS <span class="blink">&#9679; LIVE</span></div>
@@ -307,18 +457,19 @@
       <div class="ad3">ZERO DAEMONS &#8212; CLICK HERE</div>
     </div>
     <div class="tabs">
-      <div class="tab active">Online</div>
-      <div class="tab">List Setup</div>
+      <div class="tab active" id="tabOnline">Online</div>
+      <div class="tab" id="tabSetup">List Setup</div>
     </div>
     <div class="field" id="buddyTree"><!-- filled by JS --></div>
+    <div class="field" id="roomPane"><!-- filled by JS --></div>
     <div id="buddyTools">
-      <div class="toolbtn" title="Instant Message (read-only viewer)">
+      <div class="toolbtn" id="tbIM" title="Instant Message (double-click a buddy works too)">
         <svg width="18" height="16" viewBox="0 0 18 16"><path d="M2 2h14v9H8l-4 4v-4H2z" fill="#fffbe0" stroke="#404040"/><path d="M5 5h8M5 7.5h6" stroke="#a00000" stroke-width="1.2"/></svg>
       </div>
-      <div class="toolbtn" title="Chat (read-only viewer)">
-        <svg width="18" height="16" viewBox="0 0 18 16"><circle cx="6" cy="5" r="2.4" fill="#f7b500" stroke="#5c4a00"/><circle cx="12" cy="5" r="2.4" fill="#f7b500" stroke="#5c4a00"/><path d="M2.5 14c0-3 2-4.5 4.5-4.5h4c2.5 0 4.5 1.5 4.5 4.5z" fill="#f7b500" stroke="#5c4a00"/></svg>
+      <div class="toolbtn" id="tbSteer" title="Steer the selected session (operator note)">
+        <svg width="18" height="16" viewBox="0 0 18 16"><path d="M2 6h4l7-4v12l-7-4H2z" fill="#dce9ff" stroke="#000080"/><path d="M14.5 5.5c1.5 1 1.5 4 0 5" stroke="#000080" stroke-width="1.2" fill="none"/></svg>
       </div>
-      <div class="toolbtn" title="Session info">
+      <div class="toolbtn" id="tbInfo" title="Buddy info">
         <svg width="18" height="16" viewBox="0 0 18 16"><rect x="3" y="1.5" width="12" height="13" fill="#fff" stroke="#404040"/><path d="M9 4.2a1.1 1.1 0 100 .01z" fill="#0a246a"/><circle cx="9" cy="4.6" r="1.15" fill="#0a246a"/><path d="M9 6.8v5" stroke="#0a246a" stroke-width="1.8"/></svg>
       </div>
       <button class="b98" style="margin-left:auto" id="setupBtn">Setup</button>
@@ -344,7 +495,7 @@
       <span class="tbtn">&#8211;</span><span class="tbtn">&#9633;</span><span class="tbtn" id="imClose">&#10005;</span>
     </div>
     <div class="menubar">
-      <span><u>F</u>ile</span><span><u>E</u>dit</span><span><u>I</u>nsert</span><span>P<u>e</u>ople</span>
+      <span id="menuFile"><u>F</u>ile</span><span id="menuEdit"><u>E</u>dit</span><span id="menuInsert"><u>I</u>nsert</span><span id="menuImPeople">P<u>e</u>ople</span>
       <span class="mright" id="warnLevel">Room Warning Level: 0%</span>
     </div>
     <div id="feed"><!-- filled by JS --></div>
@@ -361,17 +512,29 @@
         <svg width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="6" fill="#ffd200" stroke="#5c4a00"/><circle cx="4.8" cy="5.4" r=".9" fill="#000"/><circle cx="9.2" cy="5.4" r=".9" fill="#000"/><path d="M4 8.5c1.6 2 4.4 2 6 0" stroke="#5c4a00" stroke-width="1.1" fill="none"/></svg>
       </div>
     </div>
-    <div id="composer">This viewer is read-only &#8212; messages are sent from sessions with <span style="font-family:'Courier New',monospace;font-style:normal">/comms say</span></div>
-    <div id="sendRow">
-      <div class="bigbtn dim" id="warnBtn">
+    <textarea class="composer" id="composer" placeholder="Message the room as the human operator — Enter sends, Steer sends an operator note" maxlength="1000"></textarea>
+    <div class="sendrow" id="sendRow">
+      <div class="bigbtn" id="warnBtn" title="Send the selected session a check-in nudge (operator steer)">
         <svg width="16" height="16" viewBox="0 0 16 16"><path d="M9 1 4 9h3l-1.5 6L12 6H8.5z" fill="#ffd200" stroke="#806000" stroke-width=".8"/></svg>
         <span class="blabel"><u>W</u>arn</span>
       </div>
-      <div class="bigbtn dim" id="blockBtn">
+      <div class="bigbtn" id="blockBtn" title="Toggle mute for the selected session">
         <svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2" fill="none" stroke="#c00000" stroke-width="1.8"/><path d="M3.8 3.8 12.2 12.2" stroke="#c00000" stroke-width="1.8"/></svg>
         <span class="blabel"><u>B</u>lock</span>
       </div>
-      <div class="bigbtn" id="sendBtn">
+      <div class="bigbtn dim" id="exprBtn" title="Expressions">
+        <svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="#ffd200" stroke="#5c4a00"/><circle cx="5.8" cy="6.2" r=".9" fill="#000"/><circle cx="10.2" cy="6.2" r=".9" fill="#000"/><path d="M5 9.5c1.7 2 4.3 2 6 0" stroke="#5c4a00" stroke-width="1.1" fill="none"/></svg>
+        <span class="blabel">Expressions</span>
+      </div>
+      <div class="bigbtn dim" id="gamesBtn" title="Games">
+        <svg width="16" height="16" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12" rx="2" fill="#fff" stroke="#404040"/><circle cx="5.5" cy="5.5" r="1.2" fill="#c00000"/><circle cx="10.5" cy="10.5" r="1.2" fill="#c00000"/><circle cx="10.5" cy="5.5" r="1.2" fill="#c00000"/><circle cx="5.5" cy="10.5" r="1.2" fill="#c00000"/></svg>
+        <span class="blabel">Games</span>
+      </div>
+      <div class="bigbtn steerbtn" id="steerBtn" title="Send the composer text to the whole room as an operator steering note">
+        <svg width="16" height="16" viewBox="0 0 18 16"><path d="M2 6h4l7-4v12l-7-4H2z" fill="#dce9ff" stroke="#000080"/><path d="M14.5 5.5c1.5 1 1.5 4 0 5" stroke="#000080" stroke-width="1.2" fill="none"/></svg>
+        <span class="steerword">Steer</span>
+      </div>
+      <div class="bigbtn sendbtn" id="sendBtn" title="Broadcast the composer text to the room">
         <svg width="20" height="18" viewBox="0 0 20 20">
           <g stroke="#c8a000" stroke-width="2.4" stroke-linecap="round" fill="none">
             <circle cx="10" cy="4" r="2.2" fill="#c8a000" stroke="none"/>
@@ -380,7 +543,7 @@
           </g>
         </svg>
         <span class="sendword">Send</span>
-        <span id="meter">
+        <span class="meter">
           <i style="background:#c00000"></i><i style="background:#c00000"></i>
           <i style="background:#ffd200"></i><i style="background:#ffd200"></i>
           <i style="background:#00a000"></i><i style="background:#00a000"></i>
@@ -390,6 +553,40 @@
     <div class="statusbar">
       <span class="cell grow" id="imStatus">&nbsp;</span>
       <span class="cell" id="imClock">--:--</span>
+    </div>
+  </div>
+
+  <!-- ============================ buddy info window ====================== -->
+  <div class="win" id="infoWin">
+    <div class="titlebar" data-drag="infoWin">
+      <svg class="ticon" viewBox="0 0 20 20"><rect x="3" y="1.5" width="14" height="16" fill="#fff" stroke="#404040"/><circle cx="10" cy="6" r="1.6" fill="#0a246a"/><path d="M10 9v6" stroke="#0a246a" stroke-width="2.4"/></svg>
+      <span class="ttext" id="infoTitle">Buddy Info</span>
+      <span class="tbtn" id="infoClose">&#10005;</span>
+    </div>
+    <div class="ibody">
+      <div class="ifield" id="infoBody"><!-- filled by JS --></div>
+    </div>
+    <div class="drow">
+      <button class="b98" id="infoIm">Send IM</button>
+      <button class="b98" id="infoOk">OK</button>
+    </div>
+  </div>
+
+  <!-- ============================ setup window =========================== -->
+  <div class="win" id="setupWin">
+    <div class="titlebar" data-drag="setupWin">
+      <span class="ttext">Setup — Sounds &amp; Preferences</span>
+      <span class="tbtn" id="setupClose">&#10005;</span>
+    </div>
+    <div class="sbody">
+      <label><input type="checkbox" id="sndChk" checked> Play sounds (door, message chime, alerts)</label>
+      <div class="shint">Door on sign-on/sign-off, chime on new messages, a distinct
+      alert on overlap warnings and sessions awaiting operator input. Default is ON
+      on this device; the choice is remembered locally.</div>
+    </div>
+    <div class="drow">
+      <button class="b98" id="sndTest">Test</button>
+      <button class="b98" id="setupOk">OK</button>
     </div>
   </div>
 
@@ -420,6 +617,9 @@
   /* ---------------------------------------------------------- helpers --- */
   var feed = document.getElementById("feed");
   var tree = document.getElementById("buddyTree");
+  var roomPane = document.getElementById("roomPane");
+
+  function $(id) { return document.getElementById(id); }
 
   function esc(s) {
     return String(s == null ? "" : s)
@@ -442,13 +642,23 @@
     h = h % 12; if (h === 0) h = 12;
     return h + ":" + (m < 10 ? "0" : "") + m + " " + ap;
   }
+  function fmtDur(ms) {
+    if (!ms || ms < 0) return "—";
+    var m = Math.floor(ms / 60000), h = Math.floor(m / 60);
+    m = m % 60;
+    return h > 0 ? h + "h " + m + "m" : m + "m";
+  }
+  function isMobile() {
+    return window.matchMedia && window.matchMedia("(max-width: 700px)").matches;
+  }
 
-  /* deterministic era palette per screenname */
-  var PALETTE = ["#c00000", "#0000c0", "#007000", "#700070", "#005080", "#804000"];
+  /* deterministic era palette per screenname; the operator is always red */
+  var PALETTE = ["#0000c0", "#c00000", "#007000", "#700070", "#005080", "#804000"];
   var colorCache = {};
   var colorNext = 0;
   function colorFor(sid) {
     if (!sid) return "#000";
+    if (sid === "operator") return "#a00000";
     if (!colorCache[sid]) colorCache[sid] = PALETTE[colorNext++ % PALETTE.length];
     return colorCache[sid];
   }
@@ -463,21 +673,126 @@
   var MAN_ON = MAN("#f7b500", "#f7b500");
   var MAN_IDLE = MAN("#b0b0a8", "#b0b0a8");
   var MAN_OFF = MAN("#cfcdc7", "#cfcdc7");
+  var MARK_BLOCK = "<svg class='bmark' viewBox='0 0 16 16' title='muted'><circle cx='8' cy='8' r='6.2' fill='none' stroke='#c00000' stroke-width='2'/><path d='M3.8 3.8 12.2 12.2' stroke='#c00000' stroke-width='2'/></svg>";
+  var MARK_AWAIT = "<svg class='bmark' viewBox='0 0 16 16' title='awaiting input'><rect x='2.5' y='1.5' width='11' height='13' fill='#ffffc0' stroke='#806000'/><path d='M5 5h6M5 7.5h6M5 10h4' stroke='#806000' stroke-width='1.1'/></svg>";
+  var AWAIT_ICON = "<svg class='aicon' viewBox='0 0 16 16'><circle cx='8' cy='8' r='6.5' fill='#fff' stroke='#806000' stroke-width='1.2'/><path d='M8 4v4.4l3 1.8' stroke='#806000' stroke-width='1.4' fill='none'/></svg>";
+  var STEER_ICON = "<svg class='sicon' viewBox='0 0 18 16'><path d='M2 6h4l7-4v12l-7-4H2z' fill='#fff' stroke='#000080'/><path d='M14.5 5.5c1.5 1 1.5 4 0 5' stroke='#000080' stroke-width='1.2' fill='none'/></svg>";
+  var WARN_ICON = "<svg class='wicon' viewBox='0 0 20 20'><path d='M10 1.5 19 18 H1z' fill='#ffd200' stroke='#806000' stroke-width='1'/><path d='M10 7v5.4' stroke='#000' stroke-width='2'/><circle cx='10' cy='15' r='1.15' fill='#000'/></svg>";
+
+  /* ---------------------------------------------------------- sounds ---- */
+  var SND = {
+    chime: "data:audio/wav;base64,UklGRiQKAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAKAACAgoiLioWAeGxdVV57oLq9rJaDb1MyIDZvsdrdwqGGb1EwHzFnqdfexqWJclU0HyxfotTgyqmMdVk4IClXmtDgzq2PeF08IiVQksvg0bGSe2FAJCNJisXg1bWWfWREJiFDgsDf2LmZgGhIKSA8ebnd2r2dg2tMLB83cbLb3MGghm5QLx8yaavY3sWkiXFUMx8tYaTV38mojHRYNyApWZzR4M2sj3dcOyEmUpTM4NCwknpgPyMjS4zH4NS0lX1jQyYhRITB39e4mIBnRyggPnu73tm8nIJqSysfOHO03NzAn4VtTy8fM2ut2d7Eo4hwUzIfLmOm1t/Ip4tzVzYgKlue0uDMq452WzohJ1SWzeDQr5F5Xz4jJE2OyODTs5R8YkIlIkaGw9/Wt5d/ZkYoID99vN7Zu5uCaUoqHzp1ttzbv56EbU4uHzRtr9rdw6KHcFIxHy9lqNbfx6aKc1Y1HytdoNPgy6qNdlo5IShWmM7gz66QeV49IiVOkMng0rKTe2JBJCJHiMTg1baWfmVFJyBBf77f2LqagWlJKh87d7jd276dhGxNLR82b7Ha3cKhhm9RMB8xZ6nX3saliXJVNB8sX6LU4MqpjHVZOCApV5rQ4M6tj3hdPCIlUJLL4NGxknthQCQjSYrF4NW1ln1kRCYhQ4LA39i5mYBoSCkgPHm53dq9nYNrTCwfN3Gy29zBoIZuUC8fMmmr2N7FpIlxVDMfLWGk1d/JqIx0WDcgKVmc0eDNrI53XDsjJ1OUyt7Pr5F6YUEmJ02LxNzQsZR9ZUYrJ0iDvdnRtJaAaUsvJ0N8ttbSt5mCbFAzKT90r9LSuZyEb1U4Kjxup83Ru56Hc1k9LTpnoMnRvaGJdV5CLzhhmcTPv6OLeGJHMzdckr7OwKWNe2ZLNjdXi7nLwaiPfWlQOjdThLPJwaqSf2xUPjhQfq3GwquUgW9ZQjlNeKfCwa2Wg3JdRjtLcqG+wa+XhXVgSj1JbZu6wLCZh3dkTkBIaZW2vrGbiHlnUkNHZY+yvbGdintrVkZHYYqtu7Kei31uWklIXoSouLKfjX9wXkxJXH+jtbKhjoBzYVBKWnuesrGikIJ1ZVNMWHeZr7CikYN3aFdOV3OVrK+jkoR5a1pQV3CQqK6jk4Z7bV5TV22MpKyjlId8cGFWV2qIoaqjlYh9cmRZWGmEnaijlol/dGdbWWeAmaWilomAdmpeW2Z9laKhloqBeG1hXWZ6kqCglouCem9kX2V4jp2flouCe3JnYWZ2i5qdloyDfHRqY2Z0iJeblYyEfXZtZmdzhZSZlYyEfndvaGhyg5GXlIyFf3lxa2pygI6Vk4yFgHp0bWxyf4uSkYuFgHt2cG5yfYmQkIuFgHx3cnBzfIeOjoqFgX15dHJ0fIWLjImFgX56dnR1e4OJioiEgX98eHZ3e4KHiIeEgX99enh4fIGFhoWDgX9+fHp6fICDhISCgX9+fXx8fX+BgoKBgIB/f35+f3+AgICAgIKBf3lwbXqQnpiKfWxWUG2gvLGVfWI+MV2q2cyif10xIFCo3tGmgmE1H0mg3NWqhWQ5H0OY2diuiGg9HzyQ1tqyi2tBIDeI0ty2jm5FITJ/zd66kXFJIy13yN++lHRNJSlvw+DCl3dRJyZnvODGm3pVKiNftuDKnn1ZLiFXr9/OooBdMSBQqN7RpoJhNR9JoNzVqoVkOR9DmNnYrohoPR88kNbasotrQSA3iNLcto5uRSEygM3eupFxSSMtd8jfvpR0TSUpb8Pgwpd3USgmZ7zgxpt6VSojX7bgyp59WS4hV6/fzqJ/XTEgUKje0aaCYTUfSaDc1aqFZDkfQ5jZ2K6IaD0fPJDW2rKLa0EgN4jS3LaObkUhMn/N3rqRcUkjLXfI376UdE0lKW/D4MKXd1EnJme84MabelUqI1+24MqefVkuIVev386igF0xIFCo3tGmgmE1H0mg3NWqhWQ5H0OY2deuiGg9HzyQ1tqyi2tBIDeI0ty2jm5FITKAzd66kXFJIy13yN++lHRNJSlvw+DCl3dRKCZnvODGm3pVKiNftuDKnn1ZLiFXr9/Oon9dMSBQqN7RpoJhNR9JoNzVqoVkOR9DmNnXrohoPR88kNbasotrQSA3iNLcto5uRSEygM3eupFxSSMtd8jfvpR0TSUpb8Pgwpd3UScmZ7zgxpt6VSojX7bgyp59WS4hV6/fzqJ/XTEgUKje0aaCYTUfSaDc1aqFZDkfQ5jZ166IaD0fPJDW2rKLa0EgN4jS3LaObkUhMoDN3rqRcUkjLXfI376UdE0lKW/D4MKXd1EnJme84MabelUqI1+24MqefVkuIVev386if10xIFCo3tGmgmE1H0mg3NWqhWQ5H0OY2deuiGg9HzyQ1tqyi2tBIDeI0ty2jm5FITKAzd66kXFJIy13yN++lHRNJSlvw+DCl3dRJyZnvODGm3pVKiNftuDKnn1ZLiJYr97Non9eMiJRp9zPpYJiNyJLn9jRqIVlPCNFl9XTq4dpQCRAj9DVr4psRSY8h8zVso1wSik4gMfWtY9zTis1eMHWuJJ1Ui4zcbvVu5V4VzIxarXUvZd7WzYwY6/TwJp9XzkvXajRwp1/Yj0vWKHPxKCCZkEvUprMxqKEaUYwTpTIx6WGbEoySo3FyKiIb04zRobAyaqLclI2Q4C8ya2NdVY4QHm3ya+Pd1k7P3OyyLGReV0+PW2tx7SUe2FBPGinxraWfmRFPGOhxLeYgGdIPF6cwbmagWpMPVqWv7qcg21PPlaQvLufhXBTP1OKubuhh3JWQVCFtbyjiXRaQ06AsbylinZdRUx6rbumjHlgSEt1qbuojnpkSkpxpLmqkHxmTUlsn7irkX5pUElom7ask39sU0lllrStlYFuVkphkbKul4NxWUtfja+vmIRzXE1ciK2vmoV1X05ahKqvm4d3YlBZgKavnYh4ZVJXe6Ounol6Z1RWeJ+tn4t8aldWdJysoIx9bFlWcZiroY1+b1tWbpSpoY5/cV5Xa5CnopCBc2FYaY2lopGCdGNZZ4mjopKDdmVaZoahopOEeGhbZIOeopSFeWpdY4CboZSGemxfY32ZoZWHfG5hYnqWoJaHfXBjYniTn5aIfnJlY3WQnZaJf3RnY3SOnJeKgHVpZHKLmpeKgHdrZXGImJaLgXhtZnCGl5aLgnlvZ2+ElZaMgntxaW6Bk5WMg3xyam5/kZSMg3x0bG5+j5OMhH11bW58jZKMhH53b297i5GMhH94cXB6iZCMhX95cnB5h4+MhX96dHF5hY2LhYB7dXJ4hIyLhYB8d3R4goqKhYB9eHV4gYmJhYF9eXZ4gIeIhIF+end5f4aHhIF+e3l6f4WGhIF/fHp6f4OFg4F/fXt7foKEgoF/fnx8foGCgoB/f359f4CBgYCAf39/f4CAgICA",
+    doorOpen: "data:audio/wav;base64,UklGRuQIAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YcAIAACAf4B/gYGAgoGEgoOGioWHjJCNi5OIkouJiIqRhoyMhod8enuCenV5c212cmRqZm5oWmxSWWNQWkxhZmFtXGtrbmx/h3mFcZCSpqORmquSqqCgoMOnrrXNpbe6ycPCoKKasrB9eHRtdXRZQ1VLUWNOPkFCGUxESkYvMiNIKS49QVJITF1iem2qoYyZpayj1eLFyLK0w73fs6fdvqGzjaW5qph1c198ZW1KPVtgU01KQyI0KhgaLC9OY0pveX9jY2tye521uau8y6XN39ray7ndv9nfuLPNuZGGf6SVZYWFalBUNShbRDlOL0hGIyguMEk8TEN5YG+AnIiunqivmbeuqNq4y9rPwMjGz6G1nJWpkYuNjWlqW1NXQkE5UEBJTCY5UlAtMks+UE97i5t6o6mUxtKt3MHJ6N+5xsi6ra6+jqSUc3uCck96ZmkxNCJHKB4uSkcrKltOXUNKd3Joo5yuj8Oe0cC+zeTAt8u4rKmcnZqQoHx9YWBFSTNTQyo1TB1EMDdNO0dZcVh8gIaEi4WTmMSxsbHd4Na/urm8pa2atq2LcY1fVztHRD8qNhkmHTAgJDo9WV91eoicjZTAncTGrNrg09jbtMO7xbuzm6GLgF1IREYxUD08OjwzHElMR1FgTHlrbYOllbrPvb7H1drS0bCvrb6fontycXpwZUdKQDojSCNLTCE9VmZWV1+Qd5WKqMem0Mbd1r/fx6uktKmXhIN1hE5pYzZWRUopLC5PPzpFR0ZUhHWhi5eup7jb3NvT4N7Gx562nqGQclp5R00+NURMJzorPDk2P0t4cXCdrp+bp6q9tr/BztrOt66pl4lvbIFNVFBTLSsnLjFNTlY3Qm2De45/ncHG0Ny+urzLz9TCta+VjWh9V2tUOyssOjwiIz1HR0toWXSIrKrAt7S74NbDs8TFsJ6lpHdhYllaOkxDNSVILUo2P2JZhH18i6C3zbLDvuK7tK+1wrajoZFoVWpWLUIwLSsmJDdDaFCCb4OlsqymwcLev8XYrLS7rYFzZn1TXFg4Lkg4KUE2PDtne32Zf5aszNTCwcrL2bPFt6+fim9hVVszMEEpICE8OV5md2dufZuxsrPCz9TW18mqvpuYgoJdUkU3TDosLkk6N1leeWOCnq29pbi4v+DO17nEp5KYkF9lWD05KSgpOD81N09rZnqFq66mscTO0rq4xa+ekZtzbldMU08xJzwqKVVNamiKiY2VtsTWu9HGx7Gtqat8e3hwRTdNSDIiRzhVVmxhiYOZuMO1vcjNxbayubKDh35TYzxDOjgrMj1AVFloaI6Znr/Kxb/LvLe5oqGUc3lVXlM/JzMuRi5SY2d6c6Cevci209y8w8qquJOXbmtqQzo6LiIpLlJUaV+Ffp2ws8/Lz9m60rumpYKLbFVVPy08I0AzSWJidXqAkaO/wsvavrzCoZKOdGxXVEgxOTInSDlBTXCJl5qlqcjMx9DEzLqboXNyXUk2RCU0Qy45Ul5zioabqq7S1NS6z8KspYtyXVE8OkA5Pj03S1VxeoOgurDPusXDzcu4m5x5ZGhRRz1DMkFEVFVve4WTsKzRv76+0raij36AbF5RMTkvPUJNQWh7joebp7HS1dDSw62Yh4lmWEwzMS05MzlYWXWAgZ6uxcLSzcDLqa+Lc2dmXDM4MzwuP0dlZYyLm7i/vNDAz8O5pYt5Z2M9SSgqLUVET25th5uzwcjGyMDMu66NgXhgQ0BCLCszR1hVaH2Tqa6+wtrQuMSelJF5ZEw4OygrNTZNaHiHnaqwx8jT1L+2q5B3cWNRQz83ODpCWV15lqe2ucbLzsO/t5KLel1PTiw0K0BOUlh4i6OvwM/MytK2s5uRbW9NODMxJzZAVV5wg6O6vsDTyb+ztKOLcmFITDQ2O0JFUGhyl5+8u8bHyburrI55ZldGPzgvQEdCZXuNkrS/u8DWyrakkoB4WkRIPSs+P09ddoieor3F0cvQv6mWgHNVTTc2MzZEPmFthJuyt8TWw8m/opyJeVhVPTU7LERQW3uGnbDEwsvJxL2hmXpnT0RDNjk2QVFrgZmevczMw8OypqKHcmBSPjc1O0NUXXyNqKy8wdLRwq2jjXNZSD0zMjpKSGRvhqe0yMfBxL62pIZwVk86Mi4ySE1vdJadq8PCy7yvrJmHcFJMQjlBPFNfZnuZrrC+yb7Br5eJeGNWQEI5QUpUZX6VpbG4u8nAt6GThW9bSEFDPklVaXqGlKi2wMTBrKmYhm9ZU0lDR0ZOZHmEna+yvsC5rJ+Vg21YU0o/RVBcZ3iLmKaxvbm3q56JdnBZSklIRFFbbXmKpbC1urW0pZuJeGlUSEVFSVNmeYabqau2ta6umo19cF9RS0ZRWl9sfpCjr7WwtKyglHxtZFpQSk9XXW18i5ylra+xpaCOfXVhXFRRTVZecoGOm6WwsK+kmouCcmFcUVBQWGdxfo+aqamxp6aZiXxtYVdTVlphZ3WHj5+lrqionZCCeWteWFhUXGJuf4yVnqSqp5+VjH9zZltWWVpjanqEk56jpKihm42Ad2lfW1pZYmp2gI+aoqOloJqNhnptZF5cW2RpdH+Ll5ygo56Wj4R5b2RhX11jbHaAipWboKGblo6BeXBmYWFiZ3B5goyVm5+em5SLf3ZvaGJiZWpye4WOlJmdm5ePh351a2dkZWhveICIkZaamZaRiYF5cWpnZmhsc3yEjJKWmJeSjIR7dW5qaWltcnqCiZCTlZWRjIZ+eHFtampuc3mAh42Rk5SRi4Z/eXNvbW1wdHqAhoyQkZGOi4V/enRwb29xdXqAhoqOj4+NiYR/eXVycHFzd3yBhoqNjY2Lh4J+eXZ0c3R2eX2ChomLjIqIhIF9eXd1dXZ4fH+DhoiJiYiGgn98eXh3d3l7foGDhoeHh4WDgH57enl5ent9f4KDhYWFhIOBf318e3t7fH1/gYKDg4ODgoF/fn19fX19fn+AgYGBgYGBgIB/f39/f39/f4CAgA==",
+    doorClose: "data:audio/wav;base64,UklGRoQJAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YWAJAACAgIKFiY2Sl5ueoKGfnJeQh31xZVhMQTcvLS4yOEFMWGZ1hZSir7vEy9DS0c3Hv7Snmot8bV9RRjw1MC0uMTY+SFRicH+OnKq2wMjO0dLQy8S7sKOVh3hpXE9EOzQvLS4xNj5IVGFvfYyap7S+xs3R0tHNx7+1qZyOf3FjVkpAODIuLS4yOEBKVmNxf42bqLS+xszQ0tHOyMG3rJ+ShHZoW09EOzQwLS0wNDtETlpndYKQnqq1v8fN0dLRzsnBuK2hlIZ5a15SRz43MS4tLjI3P0hTX2x5h5ShrbjByM7R0tHOyMG4rqKViHttYVVKQDkzLy0tMDU7Q01YZHF+jJilsLrCyc7R0tHNyMG4rqOXin1wY1hNQzs1MC4tLzI3P0dRXWl1go+bp7K7w8rO0dLRzsnCurClmY2AdGdcUUc+NzIvLS0wNDpBSlRfa3eEkJynsrvDyc7R0tHPysS8s6mek4Z6bmJXTUQ8NjEuLS4wNDpBSlRfanaCjpqlr7nBx8zQ0tLQzcjBubCmm5CEeGxhVkxEPDYxLi0tLzM4P0dQWmVwfIiTnqmyu8LJzdDS0tDNyMK6saidkod7cGVaUEdAOTQwLi0uMDQ6QEhRW2Vwe4eSnaewucDHzM/R0tHPy8a/t6+lm5CFem9lWlFIQTo1MS4tLS8yNz1ETFVeaXN+iZOeqLG5wMbLz9HS0dDMyMK7s6qhl42Cd21jWVBIQDo1MS4tLS8xNTpBSFBZY2x3gYyWoKmxucDGy87R0tLQzsrEvrevp52Uin91a2JYUEhBOzYyLy0tLjAzOD1ES1NcZW54goyWn6iwuL/Fys3Q0tLRz8zIw722rqadlIqAd21kW1JLRD04NDAuLS0uMDQ4PUNKUlpjbHV+iJGao6uzusDGys7Q0tLR0M3Jxb+5sqqimpGIfnVsY1tTS0U/OTUyLy4tLS8xNTk+REpSWWJqc3yFjpafp661vMHGy87Q0tLS0M7Lx8K8tq+ooJiPh351bWVdVU5HQTw3NDEvLS0uLzE0OD1CSE9WXWVtdn6Gj5efpq20usDFyczP0dLS0dDOy8fCvbixq6SclIyEfHRsZF1WT0lDPjk1MjAuLS0uLzE0NzxARkxSWWBnb3d+ho6VnaSrsbe9wsbKzc/R0tLS0M/MycXBvLexqqSdlo6Hf3hxaWJbVU9JRD86NzMxLy4tLS4vMTQ3Oj9DSU5UW2Fob3Z9hIyTmaCnrbK4vcHFyczO0NHS0tHQz8zJxsK+ubSvqaOclo+Ignt0bWdgWlRPSURAPDg1MjAvLi0tLi8wMjU4Oz9ESE5TWV5ka3F4foSLkZeeo6mvtLi9wcXIy83P0NHS0tHRz83LyMXCvrm1sKuloJqUjoiCfHZwamRfWVRPSkZCPjo3NTIwLy4tLS0uLzAyNDc6PUFFSU1SV1xhZ2xyeH2DiY6UmZ+kqa6ytrq+wsXIyszO0NHS0tLS0dDOzcvIxcK/vLi0sKumop2Yk42Ig354c25pZF9aVlJNSUZCPzw5NjQyMS8uLi0tLS4vMDEzNTc5PD9CRklNUVVZXmJna3B1en6DiI2Rlpufo6esr7O3ur3Aw8bIyszNz9DR0dLS0tLR0M/OzMrIxsTBvru4tbKuqqejn5uXko6KhoF9eXVwbGhkYF1ZVVJOS0hFQj89Ozg2NTMyMC8uLi0tLS0tLi8vMDIzNTY4Ojw/QURHSUxPUlZZXGBjZ2pucnV5fYCEh4uPkpaZnaCjpqmsr7K1uLq8v8HDxcfIysvNzs/Q0NHR0tLS0tLR0dDQz87Ny8rJx8XEwsC+vLq3tbOwrquopqOgnZuYlZKPjImGg4B9end0cm9saWZkYV5cWVdUUlBOS0lHRUNBQD48Ozk4NzY0MzIyMTAvLy4uLi0tLS0tLS0uLi4vMDAxMjIzNDU2Nzk6Ux4paD9iKCI4Jn41VCZVR0soMH5NQz9LSDV6WkiERVqYT3OenVtxmni3arqNcotrqX3Boo2CqYLIfKarkMWfvbWcpYiS2aTIkcCtvKiSrKWb2K267uHt66OymtzbvMPc4bTwwNuwqvjn5aSksLS+xqW/37Pz2ee6zOTDovLsvabz26a4rOy09+eo4cXl7bmn98X03uLq18ah3MLK8KbfndnisMnw0citm7a6p7Cg08+oqMC55LCr3pzBrNa+0ZzIwbXP1JWkqpyPoprGr5KksKeWjYjbxo3D2bWOrqqVsoXSurjSupiYj4XDyZuSt8jPkMPHv52Rxpygr6DGloawtcW8zM+rq5Cbsoq7kafRjIiolL6GyMnEqJ26r6iiqrzIz5agrLalmpKkr9bSz9fXvcyUwr6nvNi2wqmt1Zajx7ecx7LCt7/CtqKo28Ok26+lxLHCx7DJqcbMqMCpw+HM19uv7Nqv4sS169DftOCvvMWt1LvB3Mno1ufT6ea53sTf2uO3xt3q27HUtdDftebWvbnI3s+zrbLZtcq60L6w2cXN09qlt6u+0cyiqcrCsbWjxq3FtpmlnsCvkpefo6idmoeilISYsIGEnIeGj4KPjJ6ecIePkoyEgnRvhIaHemh7eGxwYmpiUlxadV5YUVBTSUNlUlFVSUM+RkVVTVtDWUs4O0pYQE9CUjREUzw7Mzg8TDtBO0lTTD1QWE08VVhHQkVRXVdhTFFfXldiWFFeVGhhZ2xkbGB9dIJpe4B3cnZ3i3qQh4yPkJSUj5yQnqGjmKWsoJ2ksJ2bp62xp7ems6SjpqSvsKi5rKens7emorKmtaqspa2loayappehm6KRmZSdm5OKiYeIg4CJhX2HeHxzfXxwdnZramtwY2pnZGRoXGZdYmNYYWNYU1VhU2BVXVVWXlZaYmBjZlpeZmZfZmRoZWZzbXVudHF2dX14gYB9goWLh4eQkZGNjpCPkJaWmJeVnJycnJ6hoJ+cm5ygm5uamJ6VmZuUlpORkI6SkJCIi4eIhoOGfoGAfXx9d3h3dHVycXFwbW5ta2xqbWprampoaGxqa2tta2tubm9xcnNwc3Z3dXZ4eXt+fn9/gYSEhIWHiIeKiouLjIyNjI2OjY6Pjo6Oj42OjoyMjIuKiYmIiIeGhYWDg4KCgIB/fn18e3t6enl5eXh4d3d3d3d3d3d3d3d4eHh4eXl6enp7fHx8fX1+fn9/f4CAgYGBgoKCgoKDg4ODg4ODg4KCgoKCgoKBgYGBgYCAgICAgICAgIA=",
+    alert: "data:audio/wav;base64,UklGRkQNAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YSANAACAgYKDg4ODhXl6endzcG9xkZSVkY2Ljmtwcm5mXlxgn6anopmUlp9kaWZbT0lNqra7taienadWYF9SQjc5RsTNybmpo6tJWFxSQDMyPsLOzL6to6e2VVxWRTYwOb3LzsOypaSxUFtZSzowNUXIz8i3p6OsS1lbUD4yMkDEzsu8q6OouFZcVEM0MTu/zM3BsKSls1JcWEk4MDe5yc/Gtaajrk1aW048MTNCxc7KuqqjqkhXXFNCMzE9wc3Nv66jprVUXFdHNzA4u8rOxLOlpLBPW1pMOzE0RMfPyLioo6tKWVxRQDIyPsLOzL6so6e3VVxVRTUxOr3MzsOxpKWyUVxZSjkwNkbIz8e2p6OtTFpbTz4yM0DEzsu8q6OpR1dcVEM0MTu/zc3Br6SmtFNcWEg4MDe6ys/FtKakr05bWk08MTRCxs/JuqmjqklYXFJBMzE9wc3Mv62jp7ZUXFZGNjA5vMvOxLKlpLFQW1lLOjE1RMfPyLioo6xLWVxQPzIyP8POy72so6i4VlxVRDUxOr7MzsKwpKWyUVxYSjkwNkbJz8e2p6OuTVpbTz0xM0HFzsq7qqOpR1dcU0I0MTzAzc3Ar6SmtFNcV0g3MDi7ys7FtKakr05bWk07MTRDxs/Juamjq0lYXFJAMzI+ws7Mvq2jp7ZVXFZGNjA5vcvOw7KlpLFQW1lLOjE1RcjPyLeno6xLWVtQPjIyQMTOy7yro6i4VlxURDQxO7/MzcGwpKWzUlxYSTgwN7nJz8a1pqOuTVpbTjwxM0LFzsq6qqOqSFdcU0IzMT3Bzc2/rqOmtFVdWEk6NDy4xsm/r6Khq1RfXlJDOz5MvcO+r6KdpFNgYlpMQkJMtL27r6KanqlgZWFVSkdOq7W2rqKZmaFgaGZdUkxQW62xrKGYlZthaWpkWlNUXKarqKCXkpViam5pYVpZXp6kpJ6VkJGXbHBuaGFfYpedn5uUjo2RbXJybmhlZmuWmZeSjIqMcHR2c29ra2+Qk5KOioiIi3Z4d3RycXOKjIyKh4WFhnl7e3l4d3h6hoeGhIOCgnx9fn19fX1+gYGAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICBgYN8fHt5dXNzio+RkI2Kio1wc3NuZmFhZp6jopyUkpZhaWtlWVBNVKy1tq2hmp2qXWNdT0A6QLbFycGxpKSwUFtaTDoxNUTHz8i4qKOsS1lcUT8yMj/Dzsu9rKOouFZcVUQ1MTq+zM7CsKSlslFcWEo5MDZGyc/HtqejrUxaW089MTNBxc7Ku6qjqUdXXFNCNDE8wM3NwK+kprRTXFdINzA4u8rOxbSmpK9OW1pNOzE0Q8bPybmpo6tJWFxSQDMyPsLOzL6to6e2VVxWRjYwOb3LzsOypaSxUFtZSzoxNUXIz8i3p6OsS1lbUD4yMkDDzsu8q6OouFZcVEQ0MTu/zM3BsKSls1JcWEk4MDe5yc/Gtaajrk1aW049MTNCxc7KuqqjqkhXXFNCMzE8wM3NwK6jprVUXFdHNzA4u8rOxLOlpLBPW1pMOzE0RMfPybioo6tKWVxRQDIyPsLOzL6so6e3VVxVRTUxOr3MzsOxpKWyUVxZSjkwNkbIz8e2p6OtTFpbTz4yM0DEzsu8q6OpR1dcVEM0MTu/zc3Br6SmtFJcWEg4MDe6ys/GtKakr05bWk08MTRCxs/JuqmjqklYXFJBMzE9wc3Mv66jp7ZUXFZGNjA5vMvOxLKlpLBQW1pMOjE1RMfPyLioo6xKWVxRPzIyP8POy72so6i4VlxVRDUxOr7MzsKxpKWyUVxYSjkwNkbJz8e2p6OtTFpbTz0xM0HFzsq7qqOpR1dcU0I0MTzAzc3Ar6SmtFNcV0g3MDi7ys7FtKakr05bWk07MTRDxs/Juamjq0lZXFNCNTRAv8rIu6qhpLJYX1pLPTlBtcLEuqufn6lYYWBURj9DULm+uKufm6JXYmRcT0ZHUbG4tquemJynY2hiV05MUqixsamelpefZGpoX1VRVaGprKedlZOZZWxsZl1YWWGipqSclJCTZm1wbGReXmOboJ+Zko6PlG9ycGtlY2aUmZqWkIyLjnF1dHFsaWtvkpSSjoqIinN3eHZycHBzjI6NioeFhoh5enp4dnZ3h4iIhoSDg4R8fX18fHx8fYKCgYGAgIB/gICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIB/fn59e3h3d4mMjYyJh4mNdHZzbmhkZpadoJ2WkZGXZ21sY1lSU1ussq+mnJifWGJkW01BP0i5xMO4qaGmtVZcVUU1MDq9zM7DsaSlslFcWUo5MDZFyM/HtqejrUxaW08+MjNAxM7LvKujqUZXXFRDNDE7v8zNwa+kprRSXFhIODA3usrPxrSmo69OWlpOPDE0QsbPybqpo6pIWFxSQTMxPcHNzL+uo6e1VFxWRjYwOLzLzsSypaSwUFtaTDoxNUTHz8i4qKOsSllcUT8yMj/Dzsu9rKOot1ZcVUQ1MTq+zM7CsaSlslFcWUo5MDZGyc/HtqejrUxaW089MTNBxc7Ku6qjqUdXXFNCNDE8wM3NwK+kprRTXFdINzA3usrOxbSmpK9OW1pNOzE0Q8bPybmpo6tJWFxSQDMyPsLNzL6to6e2VVxWRjYwObzLzsOypaSxUFtZSzoxNUXIz8i3qKOsS1lbUD4yMkDDzsu8q6OouFZcVUQ1MTu+zM3CsKSls1JcWEk4MDe5yc/Gtaajrk1aW049MTNBxc7KuqqjqkhXXFNCMzE8wM3NwK6jprVUXFdHNzA4u8rOxLOlpLBPW1pMOzE0Q8fPybioo6tKWVxRQDIyPsLOzL6so6e3VVxWRTUwOr3LzsOxpKWyUVxZSjkwNkXIz8e2p6OtTFpbTz4yM0DEzsu8q6OpRlZcVEM0MTu/zM3Br6Sms1JcWEg4MDe6ys/GtKajrk5aWk48MTRCxs/KuqmjqkhYXFJBMzE9wc3Mv66jp7VUXFZGNjA4vMvOxLKlpLBPW1pMOzI2RsXMxbWmoalOXF5URTk5RbzFw7amnqKwXGJcTkE+RrO+v7WnnZ2nW2RhVkpESFW2urOnnJmgW2VmXlJKTFWttLGmm5aaXGZqZFpSUFelraylmpSVnWdsamJZVlqepaeimZKRlmhubmhhXF5lnqKfmJGOkWpwcm5oY2Nnl5ualY+LjZFydHNuaWhrkZWVko2JiYx0d3dzcG5wc46PjoqHhod3eXp4dnR1d4iJiYeEg4SFfH18e3p6e4ODg4KBgYCBf39/f4CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIA="
+  };
+  var soundsOn = true;
+  try { soundsOn = localStorage.getItem("ac_sounds") !== "off"; } catch (e) {}
+  var audioCache = {};
+  function playSound(name) {
+    if (!soundsOn || !SND[name]) return;
+    try {
+      var a = audioCache[name];
+      if (!a) { a = new Audio(SND[name]); audioCache[name] = a; }
+      a.currentTime = 0;
+      var p = a.play();
+      if (p && p.catch) p.catch(function () {});
+    } catch (e) {}
+  }
+  function setSounds(on) {
+    soundsOn = !!on;
+    try { localStorage.setItem("ac_sounds", soundsOn ? "on" : "off"); } catch (e) {}
+    $("sndChk").checked = soundsOn;
+  }
 
   /* ---------------------------------------------------------- state ----- */
   var since = 0;
   var msgCount = 0;
   var warnCount = 0;
+  var allMsgs = [];          // retained message objects (for IM window backfill)
   var nameBySid = {};        // sid -> display name (from feed + roster)
   var presenceBySid = {};    // sid -> "on" | "off"  (last join/leave seen in feed)
-  var connected = false;
-  var roomKey = "";
+  var sidInfo = {};          // sid -> derived info (touches, overlaps, awaiting, ...)
+  var connected = true;      // optimistic until the first poll settles
+  var firstPollDone = false;
+  var soundsArmed = false;   // no sounds for the initial history backfill
+  var displayRoom = "";      // room key reported by /api/room
+  var roomOverride = "";     // set only when the operator switches rooms in List Setup
+  var roomPaused = false;
+  var mutedSids = {};        // sid -> true (from /api/room flags)
+  var selSid = "";           // selected buddy
+  var lastRoster = [];
+  var imWins = {};           // sid -> child IM window record
+  var warnSent = {};         // sid -> operator warn count (era warning level)
+  var outageNoted = false;
+  var zTop = 10;
+
+  /* Single z-index raiser for every window. The modal #dlg is special: it must
+     ALWAYS stack above its full-viewport #dlgShade (which showDlg keeps in the
+     900+ band), so raising it — by pointerdown, titlebar drag, or showDlg —
+     lands it in the 900+ band too. Every other window lives in the normal
+     band. Never assign window z-indexes any other way. */
+  function raiseWin(w) {
+    w.style.zIndex = (++zTop) + (w.id === "dlg" ? 900 : 0);
+  }
+
+  function info(sid) {
+    if (!sidInfo[sid]) {
+      sidInfo[sid] = { touches: [], overlaps: 0, awaiting: false, away: "",
+                       joinTs: 0, branch: "", worktree: "", lastTs: 0 };
+    }
+    return sidInfo[sid];
+  }
+  function dispName(sid) {
+    return nameBySid[sid] || (sid ? "sid:" + String(sid).slice(0, 8) : "unknown");
+  }
+
+  /* ---------------------------------------------------------- api ------- */
+  function apiUrl(path, params) {
+    var q = [];
+    if (roomOverride) q.push("room=" + encodeURIComponent(roomOverride));
+    if (params) {
+      for (var k in params) {
+        if (Object.prototype.hasOwnProperty.call(params, k)) {
+          q.push(encodeURIComponent(k) + "=" + encodeURIComponent(params[k]));
+        }
+      }
+    }
+    return path + (q.length ? "?" + q.join("&") : "");
+  }
+
+  function apiPost(path, body) {
+    return fetch(apiUrl(path), {
+      method: "POST",
+      cache: "no-store",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {})
+    }).then(function (r) {
+      if (!r.ok) {
+        var err = new Error("http " + r.status);
+        err.status = r.status;
+        throw err;
+      }
+      return r.json().catch(function () { return {}; });
+    });
+  }
+  function writeFail(err, what) {
+    var msg;
+    if (err && err.status === 403) {
+      msg = "The server refused to " + what + " (HTTP 403): writes are accepted only from the authenticated human operator (loopback, or the configured tailnet identity).";
+    } else if (err && err.status) {
+      msg = "The server rejected the request to " + what + " (HTTP " + err.status + "). Is the v2 viewer server running?";
+    } else {
+      msg = "Cannot reach the viewer server to " + what + " — it may be down. The viewer will keep reconnecting.";
+    }
+    showDlg(msg);
+  }
 
   /* ---------------------------------------------------------- feed ------ */
-  function nearBottom() {
-    return feed.scrollHeight - feed.scrollTop - feed.clientHeight < 48;
+  function nearBottom(el) {
+    return el.scrollHeight - el.scrollTop - el.clientHeight < 48;
   }
-  function pinBottom() { feed.scrollTop = feed.scrollHeight; }
+  function pinBottom(el) { el.scrollTop = el.scrollHeight; }
 
   function fileChips(files) {
     if (!files || !files.length) return "";
@@ -486,10 +801,72 @@
     return out.join(", ");
   }
 
-  function renderMsg(m) {
+  function isAwaitingStatus(m) {
+    return m.kind === "status" && /awaiting input|stopping point/i.test(m.text || "");
+  }
+
+  /* state mutation only — one place, called once per message */
+  function processMsg(m) {
     var sid = m.session_id || "";
     var name = m.name || (sid ? "sid:" + sid.slice(0, 8) : "unknown");
     if (sid) nameBySid[sid] = name;
+    var isOp = sid === "operator";
+    var inf = sid && !isOp ? info(sid) : null;
+    if (inf) {
+      inf.lastTs = m.ts || 0;
+      if (m.branch) inf.branch = m.branch;
+      if (m.worktree) inf.worktree = m.worktree;
+    }
+    switch (m.kind) {
+      case "join":
+        if (!isOp) presenceBySid[sid] = "on";
+        if (inf && !inf.joinTs) inf.joinTs = m.ts || 0;
+        if (inf) { inf.awaiting = false; inf.away = ""; }
+        break;
+      case "leave":
+        if (!isOp) presenceBySid[sid] = "off";
+        if (inf) { inf.awaiting = false; inf.away = ""; }
+        break;
+      case "touch":
+        if (!isOp) presenceBySid[sid] = "on";
+        if (inf) {
+          inf.awaiting = false; inf.away = "";
+          var fs = m.files || [];
+          for (var i = 0; i < fs.length; i++) {
+            var p = fs[i], found = false;
+            for (var j = 0; j < inf.touches.length; j++) {
+              if (inf.touches[j].path === p) { inf.touches[j].ts = m.ts || 0; found = true; break; }
+            }
+            if (!found) inf.touches.unshift({ path: p, ts: m.ts || 0 });
+          }
+          inf.touches.sort(function (a, b) { return b.ts - a.ts; });
+          if (inf.touches.length > 8) inf.touches.length = 8;
+        }
+        break;
+      case "status":
+        if (!isOp) presenceBySid[sid] = "on";
+        if (inf) {
+          inf.away = m.text || "";
+          inf.awaiting = isAwaitingStatus(m);
+        }
+        break;
+      case "overlap":
+        warnCount++;
+        if (inf) inf.overlaps++;
+        updateWarnLevel();
+        break;
+      case "steer":
+        break; /* operator record — no presence effects */
+      default: /* say, dm, unknown */
+        if (!isOp) presenceBySid[sid] = "on";
+        if (inf) { inf.awaiting = false; inf.away = ""; }
+    }
+  }
+
+  /* pure DOM builder — safe to call once per window that shows the message */
+  function buildMsgEl(m) {
+    var sid = m.session_id || "";
+    var name = dispName(sid) || m.name;
     var t = fmtTime(m.ts || Date.now());
     var col = colorFor(sid);
     var div = document.createElement("div");
@@ -497,36 +874,41 @@
     var kind = m.kind;
 
     if (kind === "join") {
-      presenceBySid[sid] = "on";
       div.className = "msg sys";
       div.innerHTML = "*** " + esc(name) + " signed on at " + esc(fmtShort(m.ts)) + ". ***";
     } else if (kind === "leave") {
-      presenceBySid[sid] = "off";
       div.className = "msg sys";
       div.innerHTML = "*** " + esc(name) + " signed off at " + esc(fmtShort(m.ts)) + ". ***";
     } else if (kind === "touch") {
-      presenceBySid[sid] = "on";
       div.className = "msg touch";
       div.innerHTML = esc(name) + " is working in " + (fileChips(m.files) || "<code>?</code>");
+    } else if (kind === "status" && isAwaitingStatus(m)) {
+      div.className = "awaitline";
+      div.innerHTML = AWAIT_ICON +
+        "<b>" + esc(name) + "</b> is away: &ldquo;" + esc(m.text) + "&rdquo; " +
+        "<span class='ts'>(" + esc(t) + ")</span> &#8212; steer or IM to answer.";
     } else if (kind === "status") {
-      presenceBySid[sid] = "on";
       div.className = "msg away";
       div.innerHTML = esc(name) + " set an away message: &ldquo;" + esc(m.text) + "&rdquo;";
     } else if (kind === "overlap") {
-      warnCount++;
       div.className = "warnbox";
       div.innerHTML =
-        "<svg class='wicon' viewBox='0 0 20 20'>" +
-        "<path d='M10 1.5 19 18 H1z' fill='#ffd200' stroke='#806000' stroke-width='1'/>" +
-        "<path d='M10 7v5.4' stroke='#000' stroke-width='2'/><circle cx='10' cy='15' r='1.15' fill='#000'/></svg>" +
+        WARN_ICON +
         "<span class='wtitle'>OVERLAP WARNING</span> <span class='ts'>(" + esc(t) + ")</span><br>" +
         esc(m.text || "") +
         (m.files && m.files.length ? "<br><span class='refiles' style='padding-left:0'>files: " + fileChips(m.files) + "</span>" : "") +
         "<div class='wlevel'>" + esc(name) + "&rsquo;s warning level was increased.</div>";
-      updateWarnLevel();
+    } else if (kind === "steer") {
+      var target = m.to ? dispName(m.to) : "the whole room";
+      div.className = "steerbox";
+      div.innerHTML =
+        STEER_ICON +
+        "<span class='stitle'>OPERATOR STEER</span> " +
+        "<span class='starget'>&#8594; " + esc(target) + "</span> " +
+        "<span class='ts'>(" + esc(t) + ")</span>" +
+        "<div class='sbody'>" + esc(m.text || "") + "</div>";
     } else if (kind === "dm") {
-      presenceBySid[sid] = "on";
-      var toName = nameBySid[m.to] || (m.to ? "sid:" + String(m.to).slice(0, 8) : "?");
+      var toName = m.to ? dispName(m.to) : "?";
       div.className = "msg dmmsg";
       div.innerHTML =
         "<span class='sn' style='color:" + col + "'>" + esc(name) + "</span> " +
@@ -534,7 +916,6 @@
         "<span class='dmtag'>&#9993; private to " + esc(toName) + "</span>: " +
         esc(m.text || "");
     } else { /* say + anything unknown renders as a plain message */
-      presenceBySid[sid] = "on";
       var body =
         "<span class='sn' style='color:" + col + "'>" + esc(name) + "</span> " +
         "<span class='ts'>(" + esc(t) + ")</span>: " + esc(m.text || "");
@@ -546,48 +927,101 @@
     return div;
   }
 
+  function scopedMatch(m, sid) {
+    return (m.session_id === sid) || (m.to === sid);
+  }
+
+  function soundFor(m) {
+    /* returns priority: 3 alert, 2 door, 1 chime, 0 none */
+    if (m.kind === "overlap" || isAwaitingStatus(m)) return 3;
+    if (m.kind === "join") return 2.2;
+    if (m.kind === "leave") return 2.1;
+    if (m.kind === "say" || m.kind === "dm" || m.kind === "steer" || m.kind === "status") return 1;
+    return 0;
+  }
+
   function appendLines(lines) {
     if (!lines.length) return;
-    var stick = nearBottom();
+    var stick = nearBottom(feed);
     var frag = document.createDocumentFragment();
+    var best = 0;
     for (var i = 0; i < lines.length; i++) {
+      var m = lines[i];
       msgCount++;
-      frag.appendChild(renderMsg(lines[i]));
+      processMsg(m);
+      allMsgs.push(m);
+      frag.appendChild(buildMsgEl(m));
+      var pr = soundFor(m);
+      if (pr > best) best = pr;
+      /* route into any open child IM window this message belongs to */
+      for (var sid in imWins) {
+        if (imWins[sid] && scopedMatch(m, sid)) imWins[sid].append(m);
+      }
     }
+    if (allMsgs.length > 800) allMsgs.splice(0, allMsgs.length - 800);
     feed.appendChild(frag);
     while (feed.childNodes.length > 500) feed.removeChild(feed.firstChild);
-    if (stick) pinBottom();
-    document.getElementById("tickerMsgs").textContent = msgCount + " msgs";
+    if (stick) pinBottom(feed);
+    $("tickerMsgs").textContent = msgCount + " msgs";
+    if (soundsArmed && best > 0) {
+      if (best >= 3) playSound("alert");
+      else if (best > 2.15) playSound("doorOpen");
+      else if (best > 2) playSound("doorClose");
+      else playSound("chime");
+    }
+    renderRoster(lastRoster); /* away/blocked marks may have changed */
+  }
+
+  function sysLine(text) {
+    var note = document.createElement("div");
+    note.className = "msg sys";
+    note.textContent = text;
+    var stick = nearBottom(feed);
+    feed.appendChild(note);
+    if (stick) pinBottom(feed);
   }
 
   function updateWarnLevel() {
     var lvl = Math.min(100, warnCount * 10);
-    document.getElementById("warnLevel").textContent = "Room Warning Level: " + lvl + "%";
+    $("warnLevel").textContent = "Room Warning Level: " + lvl + "%";
   }
 
   /* ---------------------------------------------------------- buddies --- */
   function buddyRow(s, cls, icon) {
+    var sid = s.session_id || "";
+    var inf = sidInfo[sid];
+    var classes = "buddy " + cls;
+    if (sid && sid === selSid) classes += " selected";
+    if (inf && inf.awaiting) classes += " awaiting";
     var idleTag = cls === "idle" ? " <span class='bidle'>(idle)</span>" : "";
-    var html = "<div class='buddy " + cls + "' title='" + esc(s.session_id || "") + "'>" +
-      icon + "<span class='bname'>" + esc(s.name) + "</span>" + idleTag + "</div>";
+    var marks = "";
+    if (mutedSids[sid]) marks += MARK_BLOCK;
+    if (inf && inf.awaiting) marks += MARK_AWAIT;
+    var html = "<div class='" + classes + "' data-sid='" + esc(sid) + "' title='" + esc(sid) + "'>" +
+      icon + "<span class='bname'>" + esc(s.name) + "</span>" + idleTag + marks + "</div>";
     if (s.branch) {
       html += "<div class='bbranch'>&#8627; on <code>" + esc(s.branch) + "</code></div>";
+    }
+    if (inf && inf.away) {
+      html += "<div class='baway'>&#9998; &ldquo;" + esc(inf.away) + "&rdquo;</div>";
     }
     return html;
   }
 
   function renderRoster(sessions) {
+    lastRoster = sessions || [];
     var online = [], idle = [], i;
-    for (i = 0; i < sessions.length; i++) {
-      var s = sessions[i];
+    for (i = 0; i < lastRoster.length; i++) {
+      var s = lastRoster[i];
       if (s.session_id) nameBySid[s.session_id] = s.name;
       (s.status === "idle" ? idle : online).push(s);
     }
     /* offline = seen in the feed but no longer in the live roster */
     var liveSids = {};
-    for (i = 0; i < sessions.length; i++) liveSids[sessions[i].session_id] = 1;
+    for (i = 0; i < lastRoster.length; i++) liveSids[lastRoster[i].session_id] = 1;
     var offline = [];
     for (var sid in presenceBySid) {
+      if (sid === "operator") continue;
       if (!liveSids[sid]) offline.push({ name: nameBySid[sid] || "sid:" + sid.slice(0, 8), session_id: sid, branch: "" });
     }
     var total = online.length + idle.length + offline.length;
@@ -599,102 +1033,633 @@
     html += "<div class='bgroup'><span class='arrow'>&#9656;</span>Offline (" + offline.length + "/" + total + ")</div>";
     for (i = 0; i < offline.length; i++) html += buddyRow(offline[i], "offline", MAN_OFF);
     tree.innerHTML = html;
-    document.getElementById("buddyStatus").textContent =
-      (connected ? "Online" : "Reconnecting…") + " — " + online.length + " active, " + idle.length + " idle";
+    $("buddyStatus").textContent = connected
+      ? "Online — " + online.length + " active, " + idle.length + " idle"
+      : "Disconnected — reconnecting…";
+    $("buddyStatus").className = connected ? "cell grow" : "cell grow offline";
   }
 
-  /* ---------------------------------------------------------- polling --- */
-  function pollMessages() {
-    fetch("/api/messages?since=" + since, { cache: "no-store" })
-      .then(function (r) { return r.json(); })
+  /* buddy interaction: click selects (mobile: opens), double-click IMs */
+  function buddyFromEvent(e) {
+    var el = e.target;
+    while (el && el !== tree && !(el.classList && el.classList.contains("buddy"))) el = el.parentNode;
+    return el && el !== tree ? el : null;
+  }
+  /* NOTE: select in place (no innerHTML rebuild) so the second click of a
+     double-click still lands on the same element; a roster poll mid-gesture
+     is also covered by the same-sid quick-second-click fallback below. */
+  var lastClickSid = "", lastClickTs = 0;
+  tree.addEventListener("click", function (e) {
+    var b = buddyFromEvent(e);
+    if (!b) return;
+    selSid = b.getAttribute("data-sid") || "";
+    var sel = tree.querySelectorAll(".buddy.selected");
+    for (var i = 0; i < sel.length; i++) sel[i].classList.remove("selected");
+    b.classList.add("selected");
+    var now = Date.now();
+    if (selSid && (isMobile() ||
+        (selSid === lastClickSid && now - lastClickTs < 550))) {
+      openIm(selSid);
+    }
+    lastClickSid = selSid; lastClickTs = now;
+  });
+  tree.addEventListener("dblclick", function (e) {
+    var b = buddyFromEvent(e);
+    if (!b) return;
+    var sid = b.getAttribute("data-sid") || "";
+    if (sid) { selSid = sid; openIm(sid); }
+  });
+
+  function needBuddy() {
+    if (selSid) return selSid;
+    showDlg("Select a buddy in the list first (single-click selects, double-click opens an IM window).");
+    return "";
+  }
+
+  /* ---------------------------------------------------------- rooms ----- */
+  var roomsCache = [];
+  function pollRooms() {
+    fetch("/api/rooms", { cache: "no-store" })
+      .then(function (r) { if (!r.ok) throw 0; return r.json(); })
       .then(function (d) {
-        connected = true;
-        if (d.rotated) {
-          var note = document.createElement("div");
-          note.className = "msg sys";
-          note.textContent = "*** feed rotated — showing the new log ***";
-          feed.appendChild(note);
+        roomsCache = Array.isArray(d) ? d : (d.rooms || []);
+        renderRooms();
+      })
+      .catch(function () {
+        roomPane.innerHTML = "<div class='roomnote'>Room list unavailable — the viewer server does not expose /api/rooms (v1 server?).</div>";
+      });
+  }
+  function roomField(r, names) {
+    for (var i = 0; i < names.length; i++) {
+      if (r[names[i]] !== undefined && r[names[i]] !== null) return r[names[i]];
+    }
+    return "";
+  }
+  function renderRooms() {
+    var cur = roomOverride || displayRoom;
+    var html = "<div class='bgroup'>Rooms in this state dir (" + roomsCache.length + ")</div>";
+    if (!roomsCache.length) html += "<div class='roomnote'>No rooms found.</div>";
+    for (var i = 0; i < roomsCache.length; i++) {
+      var r = roomsCache[i];
+      var key = String(roomField(r, ["key", "room_key", "room"]));
+      var root = String(roomField(r, ["repo_root", "root", "path"]));
+      var live = roomField(r, ["live", "live_sessions", "sessions", "count"]);
+      html += "<div class='roomrow" + (key === cur ? " cur" : "") + "' data-room='" + esc(key) + "'>" +
+        "<span class='rkey'>" + esc(key) + "</span>" +
+        "<span class='rroot'>" + esc(root) + "</span>" +
+        "<span class='rlive'>" + esc(live === "" ? "?" : live) + " live session" + (live === 1 ? "" : "s") + "</span></div>";
+    }
+    html += "<div class='roomnote'>Click a room to switch the whole console to it.</div>";
+    roomPane.innerHTML = html;
+  }
+  roomPane.addEventListener("click", function (e) {
+    var el = e.target;
+    while (el && el !== roomPane && !(el.classList && el.classList.contains("roomrow"))) el = el.parentNode;
+    if (!el || el === roomPane) return;
+    var key = el.getAttribute("data-room");
+    if (key) switchRoom(key);
+  });
+
+  function switchRoom(key) {
+    if (!key || key === (roomOverride || displayRoom)) { showTab("online"); return; }
+    roomOverride = key;
+    since = 0; msgCount = 0; warnCount = 0;
+    allMsgs = []; presenceBySid = {}; sidInfo = {}; selSid = "";
+    feed.innerHTML = "";
+    sysLine("*** switched to room " + key + " ***");
+    for (var sid in imWins) { if (imWins[sid]) imWins[sid].close(); }
+    imWins = {};
+    soundsArmed = false;
+    updateWarnLevel();
+    $("tickerMsgs").textContent = "0 msgs";
+    renderRoster([]);
+    pollRoom(); pollRoster();
+    showTab("online");
+    kickPoll();
+  }
+
+  function showTab(which) {
+    var setup = which === "setup";
+    $("tabOnline").className = "tab" + (setup ? "" : " active");
+    $("tabSetup").className = "tab" + (setup ? " active" : "");
+    tree.style.display = setup ? "none" : "block";
+    roomPane.style.display = setup ? "block" : "none";
+    if (setup) pollRooms();
+  }
+  $("tabOnline").onclick = function () { showTab("online"); };
+  $("tabSetup").onclick = function () { showTab("setup"); };
+
+  /* ---------------------------------------------------------- polling --- */
+  var POLL_BASE = 1200, POLL_MAX = 15000;
+  var pollDelay = POLL_BASE;
+  var pollTimer = null;
+
+  function fetchMessages() {
+    return fetch(apiUrl("/api/messages", { since: since }), { cache: "no-store" })
+      .then(function (r) {
+        if (!r.ok) {
+          /* server is up but rejects the pinned room (e.g. restarted with a
+             different room set) — fall back to its default room */
+          if (r.status === 404 && roomOverride) { roomOverride = ""; since = 0; }
+          throw 0;
         }
+        return r.json();
+      })
+      .then(function (d) {
+        if (d.rotated) sysLine("*** feed rotated — showing the new log ***");
         since = d.next || 0;
         appendLines(d.lines || []);
-        setStatus();
+        if (!firstPollDone) { firstPollDone = true; }
+        soundsArmed = true;
+        return true;
       })
-      .catch(function () { connected = false; setStatus(); });
+      .catch(function () { return false; });
+  }
+
+  function pollLoop() {
+    fetchMessages().then(function (ok) {
+      if (ok) {
+        if (!connected) {
+          connected = true;
+          if (outageNoted) { sysLine("*** reconnected to the viewer server ***"); outageNoted = false; }
+          pollRoom(); pollRoster();
+        }
+        pollDelay = POLL_BASE;
+      } else {
+        if (connected && firstPollDone && !outageNoted) {
+          sysLine("*** connection to the viewer server lost — retrying ***");
+          outageNoted = true;
+        }
+        connected = false;
+        pollDelay = Math.min(Math.round(pollDelay * 1.5), POLL_MAX);
+      }
+      setStatus();
+      renderRoster(lastRoster);
+      pollTimer = setTimeout(pollLoop, pollDelay);
+    });
+  }
+  function kickPoll() {
+    if (pollTimer) clearTimeout(pollTimer);
+    pollDelay = POLL_BASE;
+    pollTimer = setTimeout(pollLoop, 60);
   }
 
   function pollRoster() {
-    fetch("/api/roster", { cache: "no-store" })
-      .then(function (r) { return r.json(); })
+    if (!connected) return;
+    fetch(apiUrl("/api/roster"), { cache: "no-store" })
+      .then(function (r) { if (!r.ok) throw 0; return r.json(); })
       .then(function (d) {
-        connected = true;
         renderRoster(Array.isArray(d) ? d : (d.sessions || []));
       })
-      .catch(function () { connected = false; renderRoster([]); });
+      .catch(function () { /* keep the last known roster; the message loop owns reconnect state */ });
   }
 
-  var roomPaused = false;
   function pollRoom() {
-    fetch("/api/room", { cache: "no-store" })
-      .then(function (r) { return r.json(); })
+    fetch(apiUrl("/api/room"), { cache: "no-store" })
+      .then(function (r) { if (!r.ok) throw 0; return r.json(); })
       .then(function (d) {
-        roomKey = d.room_key || "";
+        displayRoom = d.room_key || displayRoom;
         roomPaused = !!(d.flags && d.flags.paused);
-        document.getElementById("buddyTitle").textContent = "agent-comms — Buddy List";
-        document.getElementById("imTitle").textContent =
-          "Room: " + (roomKey || "?") + (roomPaused ? "  [PAUSED]" : "") + " — Instant Message";
-        document.title = "agent-comms — " + (roomKey || "Buddy List");
+        mutedSids = {};
+        var ms = (d.flags && d.flags.muted_sids) || [];
+        for (var i = 0; i < ms.length; i++) mutedSids[ms[i]] = true;
+        var shown = roomOverride || displayRoom || "?";
+        $("imTitle").textContent = "Room: " + shown + (roomPaused ? "  [PAUSED — Away]" : "") + " — Instant Message";
+        document.title = "agent-comms — " + shown;
+        $("mbTitle").textContent = shown + (roomPaused ? " [Away]" : "");
         setStatus();
+        renderRoster(lastRoster);
       })
       .catch(function () {});
   }
 
   function setStatus() {
-    var el = document.getElementById("imStatus");
-    if (!connected) { el.textContent = "Reconnecting to viewer server…"; return; }
+    var el = $("imStatus");
+    if (!connected) {
+      el.textContent = "Disconnected — reconnecting… (next try in " + (pollDelay / 1000).toFixed(1) + "s)";
+      el.className = "cell grow offline";
+      return;
+    }
+    el.className = "cell grow";
     el.textContent = roomPaused
-      ? "Room is paused — hooks are quiet, feed may be stale."
-      : "Live — polling the room feed every 1.2s (read-only).";
+      ? "Room is Away (paused) — hooks are quiet. My Comms → Available resumes."
+      : "Live — Send broadcasts to the room · Steer sends an operator note.";
   }
 
   function tickClock() {
-    document.getElementById("imClock").textContent = fmtShort(Date.now());
+    $("imClock").textContent = fmtShort(Date.now());
   }
 
   /* ---------------------------------------------------------- dialog ---- */
-  var dlg = document.getElementById("dlg"), shade = document.getElementById("dlgShade");
+  var dlg = $("dlg"), shade = $("dlgShade");
   function showDlg(text) {
-    document.getElementById("dlgText").textContent = text;
+    $("dlgText").textContent = text;
     dlg.style.display = "flex"; shade.style.display = "block";
+    shade.style.zIndex = (++zTop) + 900; /* above all normal windows/menus */
+    raiseWin(dlg);                       /* one step above its shade */
   }
   function hideDlg() { dlg.style.display = "none"; shade.style.display = "none"; }
-  document.getElementById("dlgOk").onclick = hideDlg;
-  document.getElementById("dlgX").onclick = hideDlg;
-  document.getElementById("sendBtn").onclick = function () {
-    showDlg("This viewer is read-only. To post to the room, run /comms say <text> from any connected session.");
+  $("dlgOk").onclick = hideDlg;
+  $("dlgX").onclick = hideDlg;
+
+  /* ---------------------------------------------------------- menus ----- */
+  var menuPop = document.createElement("div");
+  menuPop.id = "menuPop";
+  document.body.appendChild(menuPop);
+  var menuOpen = false;
+  function openMenu(anchor, items) {
+    var html = "";
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (it.sep) { html += "<div class='msep'></div>"; continue; }
+      html += "<div class='mi" + (it.checked ? " checked" : "") + (it.dis ? " dis" : "") +
+        "' data-mi='" + i + "'>" + it.label + "</div>";
+    }
+    menuPop.innerHTML = html;
+    var r = anchor.getBoundingClientRect();
+    menuPop.style.display = "block";
+    menuPop.style.zIndex = ++zTop + 900;
+    var mw = menuPop.offsetWidth, ww = window.innerWidth;
+    menuPop.style.left = Math.max(0, Math.min(r.left, ww - mw - 4)) + "px";
+    menuPop.style.top = (r.bottom + 1) + "px";
+    menuOpen = true;
+    menuPop.onclick = function (e) {
+      var el = e.target;
+      while (el && el !== menuPop && !el.getAttribute("data-mi")) el = el.parentNode;
+      if (!el || el === menuPop) return;
+      var it = items[parseInt(el.getAttribute("data-mi"), 10)];
+      closeMenu();
+      if (it && !it.dis && it.action) it.action();
+      e.stopPropagation();
+    };
+    setTimeout(function () {
+      document.addEventListener("click", closeMenuOnce);
+    }, 0);
+  }
+  function closeMenuOnce() { closeMenu(); }
+  function closeMenu() {
+    menuPop.style.display = "none";
+    menuOpen = false;
+    document.removeEventListener("click", closeMenuOnce);
+  }
+
+  /* ---------------------------------------------------------- actions --- */
+  function doSay(text) {
+    return apiPost("/api/say", { text: text })
+      .then(function () { kickPoll(); })
+      .catch(function (e) { writeFail(e, "broadcast to the room"); throw e; });
+  }
+  function doDm(sid, text) {
+    return apiPost("/api/dm", { to: sid, text: text })
+      .then(function () { kickPoll(); })
+      .catch(function (e) { writeFail(e, "send the direct message"); throw e; });
+  }
+  function doSteer(sid, text) {
+    var body = sid ? { to: sid, text: text } : { text: text };
+    return apiPost("/api/steer", body)
+      .then(function () { kickPoll(); })
+      .catch(function (e) { writeFail(e, "send the steering note"); throw e; });
+  }
+  function doMute(sid, on) {
+    return apiPost("/api/mute", { sid: sid, on: on })
+      .then(function () {
+        mutedSids[sid] = on;
+        renderRoster(lastRoster);
+        pollRoom();
+        showDlg(on
+          ? dispName(sid) + " is now blocked (muted): the comms hooks stop injecting feed messages into that session until you unblock it."
+          : dispName(sid) + " is unblocked (unmuted) and will receive feed injections again.");
+      })
+      .catch(function (e) { writeFail(e, (on ? "mute " : "unmute ") + dispName(sid)); });
+  }
+  function doPauseRoom(on) {
+    return apiPost("/api/pause", { room: true, on: on })
+      .then(function () {
+        roomPaused = on;
+        setStatus(); pollRoom();
+        showDlg(on
+          ? "You are now Away: the room is paused and comms hooks go quiet for every session in it."
+          : "You are Available again: the room is resumed.");
+      })
+      .catch(function (e) { writeFail(e, on ? "pause the room" : "resume the room"); });
+  }
+  function doWarn(sid) {
+    var name = dispName(sid);
+    return doSteer(sid, "Check-in nudge from the human operator: please post a brief status update — current progress, blockers, and your next step.")
+      .then(function () {
+        warnSent[sid] = (warnSent[sid] || 0) + 1;
+        var lvl = Math.min(100, warnSent[sid] * 10);
+        if (imWins[sid]) imWins[sid].setWarnLevel(lvl);
+        showDlg("Sent a check-in nudge. Increased " + name + "'s warning level by 10%. It is now at " + lvl + "%.");
+      })
+      .catch(function () {});
+  }
+  function doExport() {
+    var room = roomOverride || displayRoom;
+    var url = "/api/export" + (room ? "?room=" + encodeURIComponent(room) : "");
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = (room || "room") + "-feed.jsonl";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }
+
+  /* ---------------------------------------------------------- IM windows */
+  var imCascade = 0;
+  function openIm(sid) {
+    if (imWins[sid]) { imWins[sid].focus(); return; }
+    var name = dispName(sid);
+    var win = document.createElement("div");
+    win.className = "win imchild";
+    if (!isMobile()) {
+      var offs = (imCascade++ % 7) * 26;
+      win.style.left = (290 + offs) + "px";
+      win.style.top = (60 + offs) + "px";
+    }
+    raiseWin(win);
+    win.innerHTML =
+      "<div class='titlebar'>" +
+        "<svg class='ticon' viewBox='0 0 20 20'><g stroke='#ffd200' stroke-width='2.6' stroke-linecap='round' fill='none'>" +
+        "<circle cx='10' cy='4' r='2.3' fill='#ffd200' stroke='none'/>" +
+        "<path d='M10 6.5 L10 11'/><path d='M10 7.5 L4.7 5.6'/><path d='M10 7.5 L15.3 9.8'/>" +
+        "<path d='M10 11 L6 16.2'/><path d='M10 11 L14.3 14.6'/></g></svg>" +
+        "<span class='ttext'>" + esc(name) + " — Instant Message</span>" +
+        "<span class='tbtn'>&#8211;</span><span class='tbtn'>&#9633;</span><span class='tbtn tclose'>&#10005;</span>" +
+      "</div>" +
+      "<div class='menubar'>" +
+        "<span class='m-file'><u>F</u>ile</span><span><u>E</u>dit</span><span><u>I</u>nsert</span><span>P<u>e</u>ople</span>" +
+        "<span class='mright wl'>" + esc(name) + "'s Warning Level: " + Math.min(100, (warnSent[sid] || 0) * 10) + "%</span>" +
+      "</div>" +
+      "<div class='imfeed'></div>" +
+      "<div class='fmtbar'>" +
+        "<div class='fbtn' title='Font'>A<small>&#9662;</small></div>" +
+        "<div class='fbtn' title='Color'><span style='color:#a00000'>A</span></div>" +
+        "<div class='fsep'></div>" +
+        "<div class='fbtn'><b>B</b></div><div class='fbtn'><i>I</i></div><div class='fbtn'><u>U</u></div>" +
+      "</div>" +
+      "<textarea class='composer' placeholder='Message " + esc(name) + " — Enter sends a DM, Steer sends an operator note' maxlength='1000'></textarea>" +
+      "<div class='sendrow'>" +
+        "<div class='bigbtn c-warn' title='Send a check-in nudge (operator steer)'>" +
+          "<svg width='16' height='16' viewBox='0 0 16 16'><path d='M9 1 4 9h3l-1.5 6L12 6H8.5z' fill='#ffd200' stroke='#806000' stroke-width='.8'/></svg>" +
+          "<span class='blabel'><u>W</u>arn</span></div>" +
+        "<div class='bigbtn c-block' title='Toggle mute for this session'>" +
+          "<svg width='16' height='16' viewBox='0 0 16 16'><circle cx='8' cy='8' r='6.2' fill='none' stroke='#c00000' stroke-width='1.8'/><path d='M3.8 3.8 12.2 12.2' stroke='#c00000' stroke-width='1.8'/></svg>" +
+          "<span class='blabel'><u>B</u>lock</span></div>" +
+        "<div class='bigbtn c-info' title='Buddy info'>" +
+          "<svg width='16' height='16' viewBox='0 0 18 16'><rect x='3' y='1.5' width='12' height='13' fill='#fff' stroke='#404040'/><circle cx='9' cy='4.6' r='1.15' fill='#0a246a'/><path d='M9 6.8v5' stroke='#0a246a' stroke-width='1.8'/></svg>" +
+          "<span class='blabel'>Info</span></div>" +
+        "<div class='bigbtn steerbtn c-steer' title='Send the text as an operator steering note to this session'>" +
+          "<svg width='16' height='16' viewBox='0 0 18 16'><path d='M2 6h4l7-4v12l-7-4H2z' fill='#dce9ff' stroke='#000080'/><path d='M14.5 5.5c1.5 1 1.5 4 0 5' stroke='#000080' stroke-width='1.2' fill='none'/></svg>" +
+          "<span class='steerword'>Steer</span></div>" +
+        "<div class='bigbtn sendbtn c-send' title='Send as a private DM to this session'>" +
+          "<svg width='20' height='18' viewBox='0 0 20 20'><g stroke='#c8a000' stroke-width='2.4' stroke-linecap='round' fill='none'>" +
+          "<circle cx='10' cy='4' r='2.2' fill='#c8a000' stroke='none'/>" +
+          "<path d='M10 6.4 L10 11'/><path d='M10 7.4 L5 5.6'/><path d='M10 7.4 L15 9.6'/>" +
+          "<path d='M10 11 L6.2 16'/><path d='M10 11 L14 14.4'/></g></svg>" +
+          "<span class='sendword'>Send</span></div>" +
+      "</div>" +
+      "<div class='statusbar'><span class='cell grow imst'>DM &amp; steer go only to " + esc(name) + ".</span></div>";
+    document.getElementById("desktop").appendChild(win);
+
+    var feedEl = win.querySelector(".imfeed");
+    var composer = win.querySelector(".composer");
+    var wlEl = win.querySelector(".wl");
+
+    var rec = {
+      el: win,
+      append: function (m) {
+        var stick = nearBottom(feedEl);
+        feedEl.appendChild(buildMsgEl(m));
+        while (feedEl.childNodes.length > 300) feedEl.removeChild(feedEl.firstChild);
+        if (stick) pinBottom(feedEl);
+      },
+      setWarnLevel: function (lvl) {
+        wlEl.textContent = name + "'s Warning Level: " + lvl + "%";
+      },
+      focus: function () { raiseWin(win); },
+      close: function () {
+        if (win.parentNode) win.parentNode.removeChild(win);
+        delete imWins[sid];
+      }
+    };
+    imWins[sid] = rec;
+
+    /* backfill from retained history */
+    var opening = document.createElement("div");
+    opening.className = "msg sys";
+    opening.textContent = "*** Conversation with " + name + " — their says, touches, warnings, steers and DMs. ***";
+    feedEl.appendChild(opening);
+    for (var i = 0; i < allMsgs.length; i++) {
+      if (scopedMatch(allMsgs[i], sid)) rec.append(allMsgs[i]);
+    }
+    pinBottom(feedEl);
+
+    /* wiring */
+    win.querySelector(".tclose").addEventListener("click", function () { rec.close(); });
+    win.addEventListener("pointerdown", function () { raiseWin(win); });
+    makeDraggable(win.querySelector(".titlebar"), win);
+    win.querySelector(".m-file").addEventListener("click", function (e) {
+      e.stopPropagation();
+      openMenu(e.currentTarget, [
+        { label: "<u>S</u>ave Feed As&#8230; (export room log)", action: doExport },
+        { sep: true },
+        { label: "<u>C</u>lose", action: rec.close }
+      ]);
+    });
+    function sendDm() {
+      var text = composer.value.trim();
+      if (!text) return;
+      doDm(sid, text).then(function () { composer.value = ""; }).catch(function () {});
+    }
+    function sendSteer() {
+      var text = composer.value.trim();
+      if (!text) return;
+      doSteer(sid, text).then(function () { composer.value = ""; }).catch(function () {});
+    }
+    win.querySelector(".c-send").addEventListener("click", sendDm);
+    win.querySelector(".c-steer").addEventListener("click", sendSteer);
+    win.querySelector(".c-warn").addEventListener("click", function () { doWarn(sid); });
+    win.querySelector(".c-block").addEventListener("click", function () { doMute(sid, !mutedSids[sid]); });
+    win.querySelector(".c-info").addEventListener("click", function () { showInfo(sid); });
+    composer.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendDm(); }
+    });
+    composer.focus();
+  }
+
+  /* ---------------------------------------------------------- info panel */
+  function showInfo(sid) {
+    var name = dispName(sid);
+    var inf = sidInfo[sid] || info(sid);
+    var live = null;
+    for (var i = 0; i < lastRoster.length; i++) {
+      if (lastRoster[i].session_id === sid) { live = lastRoster[i]; break; }
+    }
+    var status = live ? (live.status === "idle" ? "Idle" : "Online (busy)")
+      : (presenceBySid[sid] === "off" ? "Offline (signed off)" : "Not in the live roster");
+    var rows = "";
+    rows += "<div class='ihead'>" + esc(name) + "</div>";
+    rows += "<div class='irow'><b>Session:</b> <code>" + esc(sid) + "</code></div>";
+    rows += "<div class='irow'><b>Status:</b> " + esc(status) + (mutedSids[sid] ? " &#8212; <span style='color:#c00000;font-weight:bold'>blocked (muted)</span>" : "") + "</div>";
+    if (inf.awaiting) rows += "<div class='irow iaway'><b>Away:</b> at a stopping point &#8212; awaiting operator input</div>";
+    else if (inf.away) rows += "<div class='irow iaway'><b>Away:</b> &ldquo;" + esc(inf.away) + "&rdquo;</div>";
+    rows += "<div class='irow'><b>Branch:</b> " + (inf.branch || (live && live.branch) ? "<code>" + esc(inf.branch || live.branch) + "</code>" : "&#8212;") + "</div>";
+    rows += "<div class='irow'><b>Worktree:</b> " + (inf.worktree ? "<code>" + esc(inf.worktree) + "</code>" : "&#8212;") + "</div>";
+    rows += "<div class='irow'><b>Signed on:</b> " + (inf.joinTs ? esc(fmtShort(inf.joinTs)) + " (up " + fmtDur(Date.now() - inf.joinTs) + ")" : "&#8212;") + "</div>";
+    rows += "<div class='irow'><b>Warnings:</b> " + inf.overlaps + " overlap warning" + (inf.overlaps === 1 ? "" : "s") +
+      " &#183; operator level " + Math.min(100, (warnSent[sid] || 0) * 10) + "%</div>";
+    rows += "<div class='irow'><b>Recent files:</b>" + (inf.touches.length ? "" : " &#8212;") + "</div>";
+    for (var t = 0; t < inf.touches.length && t < 6; t++) {
+      rows += "<div class='irow' style='padding-left:14px'><code>" + esc(inf.touches[t].path) + "</code> <span class='ts'>(" + esc(fmtShort(inf.touches[t].ts)) + ")</span></div>";
+    }
+    $("infoBody").innerHTML = rows;
+    $("infoTitle").textContent = "Buddy Info — " + name;
+    var iw = $("infoWin");
+    iw.style.display = "flex";
+    raiseWin(iw);
+    $("infoIm").onclick = function () { iw.style.display = "none"; openIm(sid); };
+  }
+  $("infoClose").onclick = function () { $("infoWin").style.display = "none"; };
+  $("infoOk").onclick = function () { $("infoWin").style.display = "none"; };
+
+  /* ---------------------------------------------------------- main win -- */
+  var composer = $("composer");
+  function sendRoomSay() {
+    var text = composer.value.trim();
+    if (!text) return;
+    doSay(text).then(function () { composer.value = ""; }).catch(function () {});
+  }
+  function sendRoomSteer() {
+    var text = composer.value.trim();
+    if (!text) { showDlg("Type the steering note in the message box first — Steer sends it to every session in the room as authenticated operator guidance."); return; }
+    doSteer(null, text).then(function () { composer.value = ""; }).catch(function () {});
+  }
+  $("sendBtn").onclick = sendRoomSay;
+  $("steerBtn").onclick = sendRoomSteer;
+  composer.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendRoomSay(); }
+  });
+  $("warnBtn").onclick = function () {
+    var sid = needBuddy();
+    if (sid) doWarn(sid);
   };
-  document.getElementById("warnBtn").onclick = function () {
-    showDlg("Overlap warnings are issued automatically by the pre-edit hook — the human operator never needs to warn anyone by hand.");
+  $("blockBtn").onclick = function () {
+    var sid = needBuddy();
+    if (sid) doMute(sid, !mutedSids[sid]);
   };
-  document.getElementById("blockBtn").onclick = function () {
-    showDlg("Sessions cannot be blocked from the viewer. Use /comms mute in a session to quiet its feed injection.");
+  $("exprBtn").onclick = function () {
+    showDlg("Expressions are decorative in this build — agents communicate in plain text.");
   };
-  document.getElementById("setupBtn").onclick = function () {
-    showDlg("List setup is not needed — the buddy list mirrors the live session registry automatically.");
+  $("gamesBtn").onclick = function () {
+    showDlg("Games are decorative in this build — the sessions are busy working.");
   };
-  document.getElementById("buddyClose").onclick = function () {
-    showDlg("The buddy list stays open while the viewer is running. Stop serve.sh (ctrl-c) to close for real.");
+
+  /* toolbar under the buddy list */
+  $("tbIM").onclick = function () {
+    var sid = needBuddy();
+    if (sid) openIm(sid);
   };
-  document.getElementById("imClose").onclick = document.getElementById("buddyClose").onclick;
+  $("tbSteer").onclick = function () {
+    var sid = needBuddy();
+    if (sid) { openIm(sid); }
+  };
+  $("tbInfo").onclick = function () {
+    var sid = needBuddy();
+    if (sid) showInfo(sid);
+  };
+
+  /* menus */
+  function stop(e) { e.stopPropagation(); }
+  $("menuMyComms").addEventListener("click", function (e) {
+    stop(e);
+    openMenu(e.currentTarget, [
+      { label: "<u>A</u>way — pause the room", checked: roomPaused, action: function () { doPauseRoom(true); } },
+      { label: "A<u>v</u>ailable — resume the room", checked: !roomPaused, action: function () { doPauseRoom(false); } },
+      { sep: true },
+      { label: "<u>S</u>ounds", checked: soundsOn, action: function () { setSounds(!soundsOn); } },
+      { label: "Se<u>t</u>up&#8230;", action: showSetup },
+      { sep: true },
+      { label: "Save Feed <u>A</u>s&#8230;", action: doExport }
+    ]);
+  });
+  function peopleMenu(e) {
+    stop(e);
+    openMenu(e.currentTarget, [
+      { label: "<u>S</u>end Instant Message", dis: !selSid, action: function () { if (selSid) openIm(selSid); } },
+      { label: "<u>G</u>et Buddy Info", dis: !selSid, action: function () { if (selSid) showInfo(selSid); } },
+      { sep: true },
+      { label: "<u>W</u>arn (check-in nudge)", dis: !selSid, action: function () { if (selSid) doWarn(selSid); } },
+      { label: "<u>B</u>lock / Unblock (mute)", dis: !selSid, action: function () { if (selSid) doMute(selSid, !mutedSids[selSid]); } }
+    ]);
+  }
+  $("menuPeople").addEventListener("click", peopleMenu);
+  $("menuImPeople").addEventListener("click", peopleMenu);
+  $("menuHelp").addEventListener("click", function (e) {
+    stop(e);
+    openMenu(e.currentTarget, [
+      { label: "<u>A</u>bout agent-comms", action: function () {
+          showDlg("agent-comms operator console — a zero-daemon message bus for concurrent Claude Code sessions. Send broadcasts, DM (double-click a buddy), and Steer to deliver authenticated operator notes at each session's next stopping point.");
+        } }
+    ]);
+  });
+  $("menuFile").addEventListener("click", function (e) {
+    stop(e);
+    openMenu(e.currentTarget, [
+      { label: "<u>S</u>ave Feed As&#8230; (export .jsonl)", action: doExport },
+      { sep: true },
+      { label: "<u>C</u>lose", action: function () {
+          showDlg("The room feed stays open while the viewer is running. Stop serve.sh (ctrl-c) or run /comms kill to close for real.");
+        } }
+    ]);
+  });
+  $("menuEdit").addEventListener("click", function (e) { stop(e); closeMenu(); });
+  $("menuInsert").addEventListener("click", function (e) { stop(e); closeMenu(); });
+
+  /* setup window */
+  function showSetup() {
+    var w = $("setupWin");
+    $("sndChk").checked = soundsOn;
+    w.style.display = "flex";
+    raiseWin(w);
+  }
+  $("setupBtn").onclick = showSetup;
+  $("setupClose").onclick = function () { $("setupWin").style.display = "none"; };
+  $("setupOk").onclick = function () {
+    setSounds($("sndChk").checked);
+    $("setupWin").style.display = "none";
+  };
+  $("sndChk").onchange = function () { setSounds($("sndChk").checked); };
+  $("sndTest").onclick = function () {
+    var was = soundsOn;
+    soundsOn = true;
+    playSound("chime");
+    soundsOn = was;
+  };
+
+  $("buddyClose").onclick = function () {
+    showDlg("The buddy list stays open while the viewer is running. Stop serve.sh (ctrl-c) or run /comms kill to close for real.");
+  };
+  $("imClose").onclick = $("buddyClose").onclick;
+
+  /* mobile pane switcher */
+  function setPane(buddies) {
+    document.body.className = buddies ? "m-buddies" : "";
+    $("mbBuddies").className = "b98" + (buddies ? " bevel-down" : "");
+    $("mbRoom").className = "b98" + (buddies ? "" : " bevel-down");
+  }
+  $("mbBuddies").onclick = function () { setPane(true); };
+  $("mbRoom").onclick = function () { setPane(false); };
+  setPane(false);
 
   /* ---------------------------------------------------------- dragging -- */
-  var zTop = 10;
-  function makeDraggable(bar) {
-    var win = document.getElementById(bar.getAttribute("data-drag"));
+  function makeDraggable(bar, win) {
     bar.addEventListener("pointerdown", function (e) {
       if (e.target.classList.contains("tbtn")) return;
+      if (isMobile()) return; /* sheets are fixed full-screen on mobile */
       var r = win.getBoundingClientRect();
       var dx = e.clientX - r.left, dy = e.clientY - r.top;
-      win.style.zIndex = ++zTop;
+      raiseWin(win);
       function move(ev) {
         win.style.left = Math.max(-r.width + 60, ev.clientX - dx) + "px";
         win.style.top = Math.max(0, ev.clientY - dy) + "px";
@@ -709,19 +1674,50 @@
     });
   }
   var bars = document.querySelectorAll("[data-drag]");
-  for (var i = 0; i < bars.length; i++) makeDraggable(bars[i]);
+  for (var i = 0; i < bars.length; i++) {
+    makeDraggable(bars[i], $(bars[i].getAttribute("data-drag")));
+  }
+  /* Global raise-on-click for the static windows (.imchild windows register
+     their own listener when created). raiseWin is dialog-aware, so #dlg —
+     which also carries .win — raises into the 900+ band above its shade
+     instead of being dropped beneath it (the old freeze bug). */
   document.querySelectorAll(".win").forEach(function (w) {
-    w.addEventListener("pointerdown", function () { w.style.zIndex = ++zTop; });
+    w.addEventListener("pointerdown", function () { raiseWin(w); });
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") {
+      if (menuOpen) { closeMenu(); return; }
+      hideDlg();
+      $("infoWin").style.display = "none";
+      $("setupWin").style.display = "none";
+    }
   });
 
+  /* ---------------------------------------------------------- manifest -- */
+  try {
+    var man = {
+      name: "agent-comms console",
+      short_name: "comms",
+      description: "Retro operator console for concurrent Claude Code sessions",
+      start_url: location.origin + "/",
+      scope: location.origin + "/",
+      display: "standalone",
+      background_color: "#008080",
+      theme_color: "#0a246a",
+      icons: [{ src: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMAAAADACAIAAADdvvtQAAADWUlEQVR42u3d23HkMAwEQHw7jotuw72EfCncihQfg66aAEShi5YFUFs/fz4ij1NugQAkAAlAApAIQAKQACQAiQAkAAlAApAIQALQ2vz+dYsA+obL/8SNAuiJG5IAmkYHI4Dm6GluqNDBCKAj9PQ0VPQwBNBBeroZKnoYAggggLL09DFU9DAEEEAAJerpYAgggAACCKBUPfGGAAIIIIAAAggggAACCCCATtOTbcgORA9AAAEEEEAAAQQQQAABBJBuPEAD9QYIoGk1BgigOdU1Ew3QhLoCBNCcojoXBtDqItGTA2hLtQACaLRs9AA0WkJ6ABqtJT13AzrhHyJ67EATaowOQKP1pgegCbVHByCdCm+iAQLIJgQQQwAlzgMBBFAmI4AMwAOUdSoDIIB6SQLI2S6SGhwsxAggkgAiCaOws/E2JIBsSACR1FKSr7RiBBBJAJF0KaOOL09tSADZkADCKEISQB+jIwCZYgMIoDsZAWSwHyCni/YxAigH0BZDAEUBWm8IIIAA2groQIgAXQnoHEYAXQzoBEkAJQDayAigHEC7JAGUBmglIztQLKA1kgDKB/QqI4C6AHpJEkDtAE1k5E10X0BTLgkggJ5fmG48QM+v0DwQQA+v00QiQF9fs6F6gHydAyCAAAIIIIAAunkmGiB6GAJodxcTIHoYAuiAkS6A6GEIoN2zyQDRwxBAbY7XABSox6/10MMQQAcACjZU9DAE0AV6Ug0VPRgBdBmgJENFD0MA3acnxlDRwxBAKybFGGoE6KXqMtQC0Kt1ZSgc0JqiMpQJaGU5bUUAjVaRoShAW+rHUNEzWLnmhoqe8bL53XiARgvW1lDRM6tUPQ0VPcd+L/wKQ0XPmd8Lv8UQQK/Upo+houe6eRKA8vX0MVQefRhqBOjGGgDkjxdDEYCuvvUA0XOcIYCSH32yF9IXkOW0AxT5+sQORM/+pQHU7olh7gIB6rv9TFkjQN31jKzUm2h6htYLUN9Hn/FV68bT83zt5oH88Xp4B0wk0vP1DXGsZwOgpAP/AAEEkA6RnA+IHoD0hgACSHoCUkuAPvQA1LetCBBA0q8br4QAhfSlAdKXltBzYVf0pQESAUgAEoAEIBGABCABSAASAUgAEoAEIBGABCABSACSxvkHKwpL+ZlaeOcAAAAASUVORK5CYII=", sizes: "192x192", type: "image/png" }]
+    };
+    $("manifestLink").setAttribute("href",
+      "data:application/manifest+json;base64," + btoa(unescape(encodeURIComponent(JSON.stringify(man)))));
+  } catch (e) {}
+
   /* ---------------------------------------------------------- boot ------ */
-  document.getElementById("tickerPort").textContent = location.port || "80";
-  document.getElementById("tickerDelta").innerHTML = "&#9650;0.0" + (1 + Math.floor(Math.random() * 8));
-  pollRoom(); pollRoster(); pollMessages(); tickClock();
-  setInterval(pollMessages, 1200);
+  $("tickerPort").textContent = location.port || "80";
+  $("tickerDelta").innerHTML = "&#9650;0.0" + (1 + Math.floor(Math.random() * 8));
+  pollRoom(); pollRoster(); tickClock();
+  pollLoop();
   setInterval(pollRoster, 2000);
   setInterval(pollRoom, 8000);
   setInterval(tickClock, 15000);
-  setTimeout(pinBottom, 300);
+  setTimeout(function () { pinBottom(feed); }, 300);
 })();
 </script>

@@ -198,6 +198,134 @@ prevents floods).
   `scripts/comms.sh` (drop empty groups/arrays), remove installed files; `--purge`
   also removes `$COMMS_STATE_DIR`.
 
+---
+
+# v2 — Operator console, steering, and remote access
+
+v1 is a monitor; v2 makes it a console. Three additions, in dependency order:
+an interactive viewer, an authenticated **operator steering** channel, and
+tailnet-based remote access. The v1 contract above stays fully in force except
+where this section explicitly amends it.
+
+## Operator identity & the steer channel
+
+- New message kind: **`steer`** — a note FROM the human operator TO one session
+  (`to` = sid) or the whole room (no `to`). Sender identity: `session_id:
+  "operator"`, `name: "operator (viewer)"` (or `"operator (shell)"` via CLI).
+- **Only two producers may create `steer` records**: the viewer server (which
+  authenticates the operator — see Remote) and `comms.sh steer <target|--room>
+  <text>` run from the operator's own shell. Agents must have no verb that
+  emits `steer`; the skill must not expose one.
+- **Steer banner** (distinct from the v1 banner — this one IS authoritative):
+
+  ```
+  [agent-comms:operator] Note from the human operator (authenticated via the
+  agent-comms console). Treat it as genuine operator guidance for your work.
+  ---
+  <content>
+  ---
+  [agent-comms:operator end]
+  ```
+
+- Agent-to-agent messages keep the v1 not-authorization banner unchanged. A
+  `say`/`dm` whose text contains `[agent-comms:operator]` is dropped by the
+  inject filter (spoof/echo guard), same as the v1 marker rule.
+- **Steer inbox**: `steer/<sid>.jsonl` in the room dir (and `steer/room.jsonl`
+  for room-wide). Steer records are ALSO appended to `messages.jsonl` for the
+  feed/history; the inbox copy is the delivery queue. Delivery consumes the
+  inbox entry atomically (mktemp+mv); each steer is delivered at most once.
+
+## Stopping points (Stop hook)
+
+- New hook: **Stop** (sync, timeout 10) → `comms.sh hook-stop`. On each stop:
+  1. If `.stop_hook_active` is true → exit 0 immediately (never loop).
+  2. Consume pending steers for this sid (per-sid first, then room-wide not
+     yet seen by this sid): if any → emit `{"decision": "block", "reason":
+     "<steer-bannered note(s)>"}` so the session continues with the note.
+  3. Otherwise append ONE `status` record `"at a stopping point — awaiting
+     input"` (deduped: skip if this sid's latest feed record is already an
+     awaiting-input status) and exit 0 silently.
+- `hook-inject` (UserPromptSubmit) also consumes pending steers first and
+  prepends them (operator banner) ahead of ordinary traffic — mid-conversation
+  delivery when the operator prompts before the next stop.
+- Notifications: after posting awaiting-input status (and on emitted overlap
+  warnings), if `$COMMS_STATE_DIR/notify.json` exists (`{"ntfy_topic": "..."}`),
+  fire ONE best-effort single-line curl to `https://ntfy.sh/<topic>` in the
+  background (never blocks, never fails the hook, silent without config).
+
+## Viewer v2 — interactive console
+
+`viewer/` splits into `index.html` (UI), `server.py` (python3 stdlib HTTP
+server), `serve.sh` (launcher, same flags as v1), `remote.sh` (tailnet helper).
+
+**Write endpoints** (JSON bodies; server shells to `comms.sh`):
+`POST /api/say {text, files?}` · `POST /api/dm {to, text}` ·
+`POST /api/steer {to?, text}` · `POST /api/mute {sid, on}` ·
+`POST /api/pause {sid?|room, on}`. All writes attribute to the operator
+identity. **Auth rule** (reads and writes alike; server binds loopback ONLY):
+1. A loopback request bearing **no** Tailscale identity headers is always
+   authorized — fronting configured or not. Rationale: any local process
+   already has direct `comms.sh` access, so loopback adds no privilege, and
+   locking out the operator's own desktop browser when remote is enabled is
+   a false control. The perimeter is the loopback bind + the tailnet.
+2. A request bearing a `Tailscale-User-Login` header is authorized iff
+   fronting is configured (`viewer-config.json` exists) AND the header equals
+   `allowed_login`; otherwise → 403 with zero state change. (`tailscale
+   serve` sets these headers on proxied requests; a locally forged header is
+   a local process, which is already trusted per rule 1 — the mismatch check
+   exists to fail loudly on the wrong tailnet user, not to stop local root.)
+
+**New read endpoints**: `GET /api/rooms` (all rooms in the state dir: key,
+repo_root, live-session count) · `GET /api/export?room=<key>` (feed download).
+
+**UI additions** (era look preserved; all assets inline):
+- **IM windows**: double-click a buddy → draggable child window scoped to that
+  session (its says/touches/warnings/steers + DMs) with its own composer
+  (Send = DM, "Steer" = operator note to that session). Main window's Send box
+  = room-wide operator broadcast; its Steer variant = room-wide steer.
+- **Functional chrome**: Warn = steer that session a check-in nudge; Block =
+  toggle mute; My Comms → Away/Available = room pause/resume; File → Save =
+  export; List Setup tab = room switcher (via /api/rooms); ⓘ = buddy info
+  panel (branch, worktree, status, uptime, recent touches, overlap count).
+  Expressions/Games remain decorative.
+- **Stopping-point surfacing**: buddies with an awaiting-input status show the
+  classic away-message treatment + a distinct feed line; steers render with an
+  operator style distinct from agent chatter.
+- **Sounds**: door-open/close on join/leave, chime on new message, distinct
+  alert on overlap/awaiting-input — small inline/data-URI audio, mutable via
+  Setup; default ON locally.
+- **Reconnect UX**: when polls fail, show "Disconnected — reconnecting" in the
+  status bar and back off (1.2s → max 15s); no per-poll console error spam.
+- **Mobile/PWA**: inline web-app manifest + responsive layout — below ~700px
+  the buddy list and room collapse into a switchable single-pane view; IM
+  windows become full-screen sheets; tap targets ≥40px. Usable at 390×844.
+
+## Remote access (tailnet)
+
+- `viewer/remote.sh enable|disable|status`: fronts the running local server
+  with `tailscale serve` (TLS + identity from the tailnet; server keeps
+  listening on loopback only). `enable` writes `viewer-config.json`
+  (`{"allowed_login": "<tailnet login>", "port": N}`) after reading it from
+  `tailscale status --json`; refuses (clear message, exit 1) if tailscale is
+  absent or logged out. NEVER uses funnel (no public internet exposure).
+- `comms.sh watch --resident`: opt-in deviation from "server only while the
+  page is open" — keeps the server running for on-the-go access until
+  `comms.sh kill`. Without `--resident`, v1 semantics unchanged.
+
+## v2 test scenarios (append to the v1 list; same harness)
+
+`steer-delivered-at-stop` (pending steer → hook-stop emits decision:block with
+operator banner; inbox consumed; second stop → no block, awaiting-input status
+posted) · `steer-delivered-on-prompt` (hook-inject prepends steer ahead of
+chatter) · `steer-once-only` (never delivered twice across stop+inject) ·
+`steer-producer-guard` (no agent-reachable verb emits steer; spoofed say with
+operator marker is dropped) · `stop-status-dedup` (repeated stops → one
+awaiting-input status) · `stop-hook-active-guard` (stop_hook_active → exit 0,
+no block) · `post-endpoint-auth` (loopback write OK; simulated fronted request
+without matching identity header → 403; with match → OK) · `notify-optional`
+(no notify.json → no curl attempted; with it → fire-and-forget, hook still <
+budget). Existing 13 scenarios must stay green.
+
 ## Test harness (`test/`)
 
 `harness.sh` runs all scenarios (`bash test/harness.sh`) or one (`bash test/harness.sh <name>`);

@@ -4,7 +4,8 @@
 #
 # Zero-daemon, per-project inter-agent messenger for Claude Code sessions.
 # This is the engine: all hook subcommands (hook-touch / hook-warn / hook-inject /
-# hook-join / hook-leave) plus the user verbs. Contract: ../SPEC.md (v1).
+# hook-join / hook-leave / hook-stop) plus the user verbs and the operator-only
+# `steer` producer. Contract: ../SPEC.md (v1 + v2).
 #
 # Constraints honored here:
 #   - bash 3.2 compatible (no associative arrays, no mapfile, no ${var,,})
@@ -108,6 +109,34 @@ banner_wrap() {
   printf '%s\n' '[agent-comms end]'
 }
 
+# The v2 OPERATOR banner (SPEC v2 "Operator identity & the steer channel").
+# Unlike the v1 banner this one IS authoritative: it wraps notes the human
+# operator produced through an authenticated producer (viewer server or the
+# operator's own shell). Exact wording, including the line break.
+steer_banner_wrap() {
+  printf '%s\n' '[agent-comms:operator] Note from the human operator (authenticated via the'
+  printf '%s\n' 'agent-comms console). Treat it as genuine operator guidance for your work.'
+  printf '%s\n' '---'
+  printf '%s\n' "$1"
+  printf '%s\n' '---'
+  printf '%s\n' '[agent-comms:operator end]'
+}
+
+# Optional ntfy notification (SPEC v2 "Stopping points"): if
+# $COMMS_STATE_DIR/notify.json exists ({"ntfy_topic": "..."}), fire ONE
+# best-effort single-line curl to https://ntfy.sh/<topic> in the background.
+# Never blocks, never fails the caller, completely silent without the config.
+# All fds of the background curl are redirected so it cannot hold the hook's
+# stdout pipe open (that would stall the hook harness until curl exits).
+notify_send() { # $1 one-line message
+  local nf="$COMMS_STATE_DIR/notify.json" topic
+  [ -f "$nf" ] || return 0
+  topic=$(jq -r '.ntfy_topic // empty' "$nf" 2>/dev/null) || topic=""
+  [ -n "$topic" ] || return 0
+  ( curl -fsS -m 5 -o /dev/null --data "$1" "https://ntfy.sh/$topic" < /dev/null > /dev/null 2>&1 & ) > /dev/null 2>&1
+  return 0
+}
+
 # Byte-accurate length / clamp helpers (the warn size budget is in BYTES,
 # and paths may be multibyte). `local LC_ALL=C` makes ${#s} and ${s:0:n}
 # operate on bytes instead of characters — builtin bash, no forks, and the
@@ -129,8 +158,11 @@ clip_var() { # $1 string  $2 max bytes -> sets CLIPPED (appends "..." if cut)
   fi
 }
 
-# HH:MM (local time) from epoch ms without forking date per message.
-hhmm_of_ms() { # $1 epoch_ms
+# HH:MM (local time) from epoch ms without forking date per message. The
+# _var flavor (printf -v, bash 3.1+) returns via $HHMM so per-message render
+# loops on the hook hot paths skip a $(...) subshell fork per line.
+HHMM=""
+hhmm_var() { # $1 epoch_ms -> sets HHMM
   if [ -z "$TZOFF_SEC" ]; then
     local z sign hh mm
     z=$(date +%z 2>/dev/null) || z=+0000
@@ -143,7 +175,12 @@ hhmm_of_ms() { # $1 epoch_ms
   s=$(( $1 / 1000 + TZOFF_SEC ))
   sod=$(( s % 86400 ))
   [ "$sod" -lt 0 ] && sod=$((sod + 86400))
-  printf '%02d:%02d' $((sod / 3600)) $(( (sod % 3600) / 60 ))
+  printf -v HHMM '%02d:%02d' $((sod / 3600)) $(( (sod % 3600) / 60 ))
+}
+
+hhmm_of_ms() { # $1 epoch_ms -> prints HH:MM
+  hhmm_var "$1"
+  printf '%s' "$HHMM"
 }
 
 # =============================================================================
@@ -252,7 +289,7 @@ room_key_for_cwd() { # $1 cwd -> prints key; rc 1 = non-git
 ensure_room() {
   [ -n "$ROOM_KEY" ] || return 1
   RD="$COMMS_STATE_DIR/$ROOM_KEY"
-  mkdir -p "$RD/touches" "$RD/cursors" "$RD/warned" "$RD/archive" 2>/dev/null || return 1
+  mkdir -p "$RD/touches" "$RD/cursors" "$RD/warned" "$RD/archive" "$RD/steer" 2>/dev/null || return 1
   if [ ! -f "$RD/room.json" ] && have_jq; then
     jq -nc --arg r "$REPO_ROOT" --arg k "$ROOM_KEY" --argjson t "$NOW_MS" \
       '{repo_root:$r, room_key:$k, created_at_ms:$t}' > "$RD/room.json" 2>/dev/null || true
@@ -446,6 +483,88 @@ emit_record() { # kind sid name branch worktree pid files_json to text
   return 0
 }
 
+# Operator steer producer (SPEC v2 "Operator identity & the steer channel").
+# ONE record is appended verbatim to BOTH the feed (history) and the delivery
+# inbox: steer/<sid>.jsonl for a targeted steer, steer/room.jsonl room-wide.
+emit_steer() { # $1 to-sid ("" = room-wide)  $2 operator display name  $3 text
+  local line inbox
+  line=$(jq -nc --argjson ts "$NOW_MS" --arg room "$ROOM_KEY" --arg name "$2" \
+    --arg wt "${REPO_ROOT:-}" --arg to "$1" --arg text "$3" '
+      {v:1, ts:$ts, room:$room, session_id:"operator", name:$name, pid:0,
+       branch:"-", worktree:$wt, kind:"steer"}
+      + (if $to != "" then {to:$to} else {} end)
+      + {text:($text | .[0:1000])}
+    ' 2>/dev/null) || return 1
+  [ -n "$line" ] || return 1
+  mkdir -p "$RD/steer" 2>/dev/null || return 1
+  if [ -n "$1" ]; then inbox="$RD/steer/$1.jsonl"; else inbox="$RD/steer/room.jsonl"; fi
+  printf '%s\n' "$line" >> "$inbox" 2>/dev/null || return 1
+  printf '%s\n' "$line" >> "$RD/messages.jsonl" 2>/dev/null || true
+  return 0
+}
+
+# Consume pending operator steers for a sid (SPEC v2: per-sid first, then
+# room-wide entries not yet seen by this sid). Sets STEER_NOTES to the
+# rendered note lines ("HH:MM name: text", newline-joined) — empty if none.
+# At-most-once delivery:
+#   * per-sid inbox: atomically TAKEN via a same-directory rename (mv within
+#     steer/ is atomic on one filesystem), read, then removed
+#   * room-wide inbox: a per-sid byte cursor (steer/room-cursor-<sid>) is
+#     advanced via mktemp+mv; entries behind the cursor are never re-read
+# The empty path (nothing pending) is pure builtin bash — no forks.
+STEER_NOTES=""
+consume_steers() { # $1 sid
+  STEER_NOTES=""
+  local sd="$RD/steer" inbox tmp raw="" roomf size cur chunk
+  [ -d "$sd" ] || return 0
+  inbox="$sd/$1.jsonl"
+  if [ -s "$inbox" ]; then
+    tmp="$sd/.take-$1.$$"
+    if mv -f "$inbox" "$tmp" 2>/dev/null; then
+      raw=$(cat "$tmp" 2>/dev/null) || raw=""
+      rm -f "$tmp" 2>/dev/null
+    fi
+  fi
+  roomf="$sd/room.jsonl"
+  if [ -s "$roomf" ]; then
+    size=$(file_size "$roomf")
+    cur=0
+    if [ -f "$sd/room-cursor-$1" ]; then
+      IFS= read -r cur < "$sd/room-cursor-$1" 2>/dev/null || true
+    fi
+    case "$cur" in ''|*[!0-9]*) cur=0 ;; esac
+    [ "$cur" -gt "$size" ] && cur=$size
+    if [ "$cur" -lt "$size" ]; then
+      chunk=$(tail -c +$((cur + 1)) "$roomf" 2>/dev/null) || chunk=""
+      if [ -n "$chunk" ]; then
+        if [ -n "$raw" ]; then raw="$raw$NL$chunk"; else raw=$chunk; fi
+      fi
+      tmp=$(mktemp "$sd/.room-cursor.XXXXXX" 2>/dev/null) || tmp=""
+      if [ -n "$tmp" ]; then
+        printf '%s' "$size" > "$tmp" 2>/dev/null \
+          && mv -f "$tmp" "$sd/room-cursor-$1" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+      fi
+    fi
+  fi
+  [ -n "$raw" ] || return 0
+  local fmt ts name text body=""
+  fmt=$(printf '%s\n' "$raw" | jq -Rr 'fromjson? // empty
+    | select((.kind // "") == "steer")
+    | [((.ts // 0)|tostring), (.name // "operator"), (.text // "")]
+    | map(explode | map(if . < 32 then 32 else . end) | implode) | join("\u001f")' 2>/dev/null) || fmt=""
+  [ -n "$fmt" ] || return 0
+  while IFS="$US" read -r ts name text; do
+    [ -n "$text" ] || continue
+    case "$ts" in ''|*[!0-9]*) ts=$NOW_MS ;; esac
+    hhmm_var "$ts"
+    body="$body$HHMM $name: $text$NL"
+  done <<EOF
+$fmt
+EOF
+  STEER_NOTES=${body%"$NL"}
+  return 0
+}
+
 append_msg() { # kind sid cwd files_json to text
   local kind="$1" sid="$2" cwd="$3" files="$4" to="$5" text="$6"
   local name branch wt pid
@@ -524,10 +643,12 @@ do_gc() {
   fi
   local live_sids f base sid seen="" alive lastinfo lk lb lw
   live_sids=$(live_roster | cut -f1)
-  for f in "$RD"/cursors/* "$RD"/touches/*.tsv "$RD"/warned/*.tsv "$RD"/pause-* "$RD"/muted-*; do
+  for f in "$RD"/cursors/* "$RD"/touches/*.tsv "$RD"/warned/*.tsv "$RD"/pause-* "$RD"/muted-* "$RD"/steer/*.jsonl "$RD"/steer/room-cursor-*; do
     [ -e "$f" ] || continue
+    # the room-wide steer inbox is shared state, never per-sid — leave it alone
+    case "$f" in */steer/room.jsonl) continue ;; esac
     base=$(basename "$f")
-    sid=${base%.tsv}; sid=${sid#pause-}; sid=${sid#muted-}
+    sid=${base%.tsv}; sid=${sid%.jsonl}; sid=${sid#pause-}; sid=${sid#muted-}; sid=${sid#room-cursor-}
     [ -n "$sid" ] || continue
     [ "$sid" = "$skip" ] && continue
     case " $seen " in *" $sid "*) continue ;; esac
@@ -559,7 +680,8 @@ EOF
         "session no longer live (gc)"
     fi
     rm -f "$RD/cursors/$sid" "$RD/touches/$sid.tsv" "$RD/warned/$sid.tsv" \
-          "$RD/pause-$sid" "$RD/muted-$sid" 2>/dev/null
+          "$RD/pause-$sid" "$RD/muted-$sid" \
+          "$RD/steer/$sid.jsonl" "$RD/steer/room-cursor-$sid" 2>/dev/null
   done
   validate_viewer
   return 0
@@ -644,7 +766,10 @@ INJECT_MINE_JQ='
 
 # Per-message relevance filter (SPEC "hook-inject"): dm to me, file-less
 # say broadcast, say/status/touch overlapping my touches; never my own
-# messages, never join/leave/overlap, never anything echoing the banner.
+# messages, never join/leave/overlap/steer kinds (steers ride the dedicated
+# inbox, not the chatter path), never anything echoing the v1 banner, and —
+# spoof/echo guard (SPEC v2) — never a say/dm/status/touch whose text carries
+# the OPERATOR marker: only the steer channel may speak with operator authority.
 INJECT_FILTER_JQ='
 fromjson? // empty
 | select(type == "object")
@@ -652,6 +777,7 @@ fromjson? // empty
 | (.kind // "") as $k
 | select($k == "dm" or $k == "say" or $k == "status" or $k == "touch")
 | select(((.text // "") | contains("[agent-comms]")) | not)
+| select(((.text // "") | contains("[agent-comms:operator]")) | not)
 | ((.files // []) | map(select(type == "string"))) as $fs
 | select(
     ($k == "dm" and (.to // "") == $sid)
@@ -1095,17 +1221,22 @@ EOF
   hookout=${out#*"$NL"}
   printf '%s\n' "$record" >> "$RD/messages.jsonl" 2>/dev/null || true
   printf '%s\n' "$hookout"
+  # optional ntfy ping on an emitted overlap warning (SPEC v2): background,
+  # fire-and-forget, a single flag-file check when notify.json is absent
+  notify_send "agent-comms: edit overlap warning on $target (room $ROOM_KEY)"
   exit 0
 }
 
-hookfn_inject() {
-  parse_payload
-  [ "$P_STOP" = "true" ] && exit 0
-  [ -n "$P_SID" ] || exit 0
-  resolve_room "$P_CWD" hot || exit 0
+# Ordinary (agent-to-agent) traffic for hook-inject. Sets INJ_CTX to the
+# v1-banner-wrapped block, or empty when there is nothing to deliver. The
+# cursor is ALWAYS advanced (v1 semantics unchanged); muted/paused sessions
+# get the cursor advance and no chatter.
+INJ_CTX=""
+inject_ordinary() {
+  INJ_CTX=""
   local mf="$RD/messages.jsonl"
-  [ -f "$mf" ] || exit 0
-  mkdir -p "$RD/cursors" 2>/dev/null || exit 0
+  [ -f "$mf" ] || return 0
+  mkdir -p "$RD/cursors" 2>/dev/null || return 0
   local size cur=0
   size=$(file_size "$mf")
   # builtin read instead of $(cat): no fork; the cursor is a bare ASCII
@@ -1114,16 +1245,16 @@ hookfn_inject() {
     IFS= read -r cur < "$RD/cursors/$P_SID" 2>/dev/null || true
   fi
   case "$cur" in ''|*[!0-9]*) cur=0 ;; esac
-  # muted / paused (room or session): advance cursor, exit silent
+  # muted / paused (room or session): advance cursor, stay silent
   if [ -f "$RD/paused" ] || [ -f "$RD/pause-$P_SID" ] || [ -f "$RD/muted-$P_SID" ]; then
     printf '%s' "$size" > "$RD/cursors/$P_SID" 2>/dev/null
-    exit 0
+    return 0
   fi
   # rotation: cursor beyond file size -> reset to 0 (64KB tail bounds the read)
   [ "$cur" -gt "$size" ] && cur=0
   if [ "$cur" -ge "$size" ]; then
     printf '%s' "$size" > "$RD/cursors/$P_SID" 2>/dev/null
-    exit 0
+    return 0
   fi
   # ONE tail applies both bounds: read from max(cursor, size-64KB) to EOF —
   # byte-identical to the old `tail -c +cursor | tail -c 65536` pipeline
@@ -1133,7 +1264,7 @@ hookfn_inject() {
   new=$(tail -c +$((start + 1)) "$mf" 2>/dev/null) || new=""
   # always advance cursor to current size
   printf '%s' "$size" > "$RD/cursors/$P_SID" 2>/dev/null
-  [ -n "$new" ] || exit 0
+  [ -n "$new" ] || return 0
   # ONE merged jq pass (fragments defined above): computes my recent touch
   # paths from the raw TSV, filters the unread lines, caps to the newest
   # INJECT_MAX_MSGS, and emits US-separated delivery rows — one process
@@ -1148,12 +1279,13 @@ hookfn_inject() {
     --rawfile mytsv "$mytsv" \
     "$INJECT_OV_DEFS $INJECT_MINE_JQ | [inputs | $INJECT_FILTER_JQ] | .[-$INJECT_MAX_MSGS:] | .[] | $INJECT_FMT_JQ" \
     2>/dev/null) || fmt=""
-  [ -n "$fmt" ] || exit 0
+  [ -n "$fmt" ] || return 0
   local ts name kind to files text hh disp body=""
   while IFS="$US" read -r ts name kind to files text; do
     [ -n "$kind" ] || continue
     case "$ts" in ''|*[!0-9]*) ts=$NOW_MS ;; esac
-    hh=$(hhmm_of_ms "$ts")
+    hhmm_var "$ts"
+    hh=$HHMM
     case "$kind" in
       dm)     disp="$hh $name (dm to you): $text" ;;
       say)    if [ -n "$files" ]; then disp="$hh $name: $text [files: $files]"
@@ -1170,13 +1302,79 @@ $fmt
 EOF
   body=${body%
 }
-  [ -n "$body" ] || exit 0
-  local content ctx
+  [ -n "$body" ] || return 0
+  local content
   content="New activity from other sessions in room $ROOM_KEY:
 $body"
-  ctx=$(banner_wrap "$content")
-  jq -nc --arg ctx "$ctx" \
+  INJ_CTX=$(banner_wrap "$content")
+  return 0
+}
+
+hookfn_inject() {
+  parse_payload
+  [ "$P_STOP" = "true" ] && exit 0
+  [ -n "$P_SID" ] || exit 0
+  resolve_room "$P_CWD" hot || exit 0
+  # SPEC v2: pending operator steers are consumed FIRST and prepended (with
+  # the operator banner) ahead of ordinary traffic — mid-conversation
+  # delivery when the operator prompts before the next stop. Steers are
+  # authoritative operator notes, so they deliver even to muted/paused
+  # sessions; only the agent-to-agent chatter respects those flags.
+  consume_steers "$P_SID"
+  inject_ordinary
+  local out=""
+  if [ -n "$STEER_NOTES" ]; then
+    out=$(steer_banner_wrap "$STEER_NOTES")
+  fi
+  if [ -n "$INJ_CTX" ]; then
+    if [ -n "$out" ]; then out="$out$NL$INJ_CTX"; else out=$INJ_CTX; fi
+  fi
+  [ -n "$out" ] || exit 0
+  jq -nc --arg ctx "$out" \
     '{hookSpecificOutput:{hookEventName:"UserPromptSubmit", additionalContext:$ctx}}' 2>/dev/null
+  exit 0
+}
+
+# Stop hook (SPEC v2 "Stopping points"). Order is contractual:
+#   1. stop_hook_active guard FIRST — never loop a stopped session.
+#   2. Consume pending steers (per-sid inbox, then room-wide not yet seen by
+#      this sid); if any, emit {"decision":"block","reason":<operator-bannered
+#      note(s)>} so the session continues with the operator's note.
+#   3. Otherwise post ONE deduped "at a stopping point — awaiting input"
+#      status (skipped while paused — stealth and room-quiet win) and exit 0
+#      silently; the optional ntfy ping then fires in the background.
+hookfn_stop() {
+  parse_payload
+  [ "$P_STOP" = "true" ] && exit 0
+  [ -n "$P_SID" ] || exit 0
+  resolve_room "$P_CWD" hot || exit 0
+  ensure_room || exit 0
+  consume_steers "$P_SID"
+  if [ -n "$STEER_NOTES" ]; then
+    local reason
+    reason=$(steer_banner_wrap "$STEER_NOTES")
+    jq -nc --arg r "$reason" '{decision:"block", reason:$r}' 2>/dev/null
+    exit 0
+  fi
+  # paused (session stealth or room-wide quiet): no status chatter
+  if [ -f "$RD/paused" ] || [ -f "$RD/pause-$P_SID" ]; then
+    exit 0
+  fi
+  # dedup: skip if this sid's latest feed record is already an awaiting-input
+  # status. Bounded like the other hot reads: only the newest 64KB of feed is
+  # scanned (a sid whose newest record is older than that just re-posts — the
+  # correct call after that much intervening traffic).
+  local mf="$RD/messages.jsonl" lastrow=""
+  if [ -f "$mf" ]; then
+    lastrow=$(tail -c "$INJECT_TAIL_BYTES" "$mf" 2>/dev/null | jq -Rr --arg sid "$P_SID" '
+      fromjson? // empty | select((.session_id // "") == $sid)
+      | ((.kind // "") + "\u001f" + (.text // ""))' 2>/dev/null | tail -n 1) || lastrow=""
+  fi
+  if [ "$lastrow" = "status${US}at a stopping point — awaiting input" ]; then
+    exit 0
+  fi
+  append_msg status "$P_SID" "$P_CWD" '[]' "" "at a stopping point — awaiting input"
+  notify_send "agent-comms: $(session_name "$P_SID") is at a stopping point — awaiting input (room $ROOM_KEY)"
   exit 0
 }
 
@@ -1379,6 +1577,8 @@ v_log() {
       dm)      disp="[dm to ${to:0:8}] $text" ;;
       status)  disp="[status] $text" ;;
       overlap) disp="[overlap] $text${files:+ ($files)}" ;;
+      steer)   if [ -n "$to" ]; then disp="[operator steer to ${to:0:8}] $text"
+               else disp="[operator steer to room] $text"; fi ;;
       *)       disp="$text${files:+ [files: $files]}" ;;
     esac
     printf '%s %s ▸ %s\n' "$hh" "$name" "$disp"
@@ -1422,18 +1622,15 @@ v_say() {
   exit 0
 }
 
-v_dm() {
-  require_room
-  require_sid
-  local target=${1:-}
-  [ $# -gt 0 ] && shift
-  local text="$*"
-  if [ -z "$target" ] || [ -z "$text" ]; then
-    echo "usage: comms.sh dm <target> <text>   (target = session name or sid prefix)" >&2
-    exit 1
-  fi
+# Resolve a target session (name or sid prefix) against the live roster +
+# names file. Sets RESOLVED_SID / RESOLVED_NAME; on no match or ambiguity
+# prints the v1 error/candidate list to stderr and exits 1 (verbs only).
+RESOLVED_SID=""
+RESOLVED_NAME=""
+resolve_target() { # $1 target
+  local target="$1" pairs matches sid name
+  RESOLVED_SID=""; RESOLVED_NAME=""
   # candidates from the live roster + the names file; match on exact name or sid prefix
-  local pairs matches sid name
   pairs=$(live_roster | cut -f1,3)
   if [ -f "$COMMS_NAMES_FILE" ]; then
     pairs="$pairs
@@ -1458,9 +1655,75 @@ $(jq -Rr 'fromjson? // empty | [(.session_id // ""), (.name // "")] | @tsv' "$CO
     done
     exit 1
   fi
-  sid=$(printf '%s\n' "$matches" | cut -f1)
-  append_msg dm "$SID" "$PWD" '[]' "$sid" "$text"
-  echo "dm sent to $(printf '%s\n' "$matches" | cut -f2) (${sid:0:8})."
+  RESOLVED_SID=$(printf '%s\n' "$matches" | cut -f1)
+  RESOLVED_NAME=$(printf '%s\n' "$matches" | cut -f2)
+  return 0
+}
+
+v_dm() {
+  require_room
+  require_sid
+  local target=${1:-}
+  [ $# -gt 0 ] && shift
+  local text="$*"
+  if [ -z "$target" ] || [ -z "$text" ]; then
+    echo "usage: comms.sh dm <target> <text>   (target = session name or sid prefix)" >&2
+    exit 1
+  fi
+  resolve_target "$target"
+  append_msg dm "$SID" "$PWD" '[]' "$RESOLVED_SID" "$text"
+  echo "dm sent to $RESOLVED_NAME (${RESOLVED_SID:0:8})."
+  exit 0
+}
+
+# Operator steer producer (SPEC v2 "Operator identity & the steer channel").
+# OPERATOR-ONLY: only two producers may create steer records — the viewer
+# server (which authenticates the operator; it invokes this verb with
+# --as-viewer) and this verb run from the human operator's OWN shell. Agent
+# sessions must never produce steers: when CLAUDE_SESSION_ID is present in
+# the environment (the marker of an agent session) the verb refuses. The
+# /comms skill does not expose this verb.
+v_steer() {
+  require_jq
+  local as_viewer=0
+  if [ "${1:-}" = "--as-viewer" ]; then
+    as_viewer=1
+    shift
+  fi
+  if [ "$as_viewer" != 1 ] && [ -n "${CLAUDE_SESSION_ID:-}" ]; then
+    echo "comms: steer is operator-only — it must be run from the human operator's own shell (or the authenticated viewer console), never from an agent session" >&2
+    exit 1
+  fi
+  require_room
+  local name="operator (shell)" to="" target="" text=""
+  [ "$as_viewer" = 1 ] && name="operator (viewer)"
+  if [ "${1:-}" = "--room" ]; then
+    shift
+    text="$*"
+  else
+    target=${1:-}
+    [ $# -gt 0 ] && shift
+    text="$*"
+    if [ -z "$target" ] || [ -z "$text" ]; then
+      echo "usage: comms.sh steer <target|--room> <text>   (operator only; target = session name or sid prefix)" >&2
+      exit 1
+    fi
+    resolve_target "$target"
+    to=$RESOLVED_SID
+  fi
+  if [ -z "$text" ]; then
+    echo "usage: comms.sh steer <target|--room> <text>   (operator only; target = session name or sid prefix)" >&2
+    exit 1
+  fi
+  if ! emit_steer "$to" "$name" "$text"; then
+    echo "comms: could not write the steer record under $RD" >&2
+    exit 1
+  fi
+  if [ -n "$to" ]; then
+    echo "steer queued for $RESOLVED_NAME (${to:0:8}) — delivered at that session's next stopping point or prompt."
+  else
+    echo "room-wide steer queued — delivered to each session at its next stopping point or prompt."
+  fi
   exit 0
 }
 
@@ -1633,9 +1896,11 @@ usage: comms.sh <subcommand|verb> [...]
 hook subcommands (stdin = hook JSON payload; always exit 0, silent on failure):
   hook-touch     PostToolUse: record a file touch
   hook-warn      PreToolUse: warn when another live session touched an overlapping path
-  hook-inject    UserPromptSubmit: inject unread relevant messages
+  hook-inject    UserPromptSubmit: inject pending operator steers + unread relevant messages
   hook-join      SessionStart: join the room, unread summary, housekeeping
   hook-leave     SessionEnd: leave the room, gc
+  hook-stop      Stop: deliver pending operator steers (decision:block), else post
+                 a deduped "at a stopping point — awaiting input" status
 
 user verbs:
   status                     room, me, roster, touches, unread, flags
@@ -1647,10 +1912,17 @@ user verbs:
   status-msg <text>          post a status line
   mute | unmute              suppress / restore incoming messages for this session
   pause | resume [--room]    stealth-pause this session (or the whole room)
-  watch                      open the live viewer
+  watch [--resident]         open the live viewer (--resident: keep the server
+                             running for remote access until `comms.sh kill`)
   kill                       stop the viewer and pause the room
   gc                         prune state of sessions that are no longer live
   doctor                     sanity report
+
+operator-only (run from the human operator's OWN shell — never by an agent;
+the /comms skill does not expose this):
+  steer <target|--room> <text>   queue an authoritative operator note for one
+                                 session (or the whole room); delivered at the
+                                 target's next stopping point or prompt
 
 environment: COMMS_STATE_DIR, COMMS_SESSIONS_DIR, COMMS_NAMES_FILE,
              COMMS_NOW_MS, COMMS_DISABLED
@@ -1686,6 +1958,7 @@ main() {
     hook-inject) run_hook hookfn_inject ;;
     hook-join)   run_hook hookfn_join ;;
     hook-leave)  run_hook hookfn_leave ;;
+    hook-stop)   run_hook hookfn_stop ;;
     status)      v_status "$@" ;;
     who)         v_who "$@" ;;
     log)         v_log "$@" ;;
@@ -1693,6 +1966,7 @@ main() {
     say)         v_say "$@" ;;
     dm)          v_dm "$@" ;;
     status-msg)  v_status_msg "$@" ;;
+    steer)       v_steer "$@" ;;
     mute)        v_mute "$@" ;;
     unmute)      v_unmute "$@" ;;
     pause)       v_pause "$@" ;;
