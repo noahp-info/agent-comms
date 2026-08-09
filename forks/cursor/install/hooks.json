@@ -1,0 +1,33 @@
+{
+  "_comment": "UNTESTED TEMPLATE. Cursor .cursor/hooks.json (or ~/.cursor/hooks.json). Schema per https://cursor.com/docs/hooks.md . Each event routes to the reused engine via the cursor-adapter.sh translation shim; the shim's first arg names the Cursor event. Commands resolve relative to this file's dir; CURSOR_PROJECT_DIR is always set. Every hook must return allow/exit 0 so it can never break a Cursor turn (agent-comms is warn-only, never block). NOTE: these are the LOCAL-agent events; user-level ~/.cursor/hooks.json and sessionStart/sessionEnd are not available to cloud/background agents.",
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      { "command": "./hooks/cursor-adapter.sh sessionStart", "type": "command", "timeout": 10 }
+    ],
+    "sessionEnd": [
+      { "command": "./hooks/cursor-adapter.sh sessionEnd", "type": "command", "timeout": 10 }
+    ],
+    "beforeSubmitPrompt": [
+      { "command": "./hooks/cursor-adapter.sh beforeSubmitPrompt", "type": "command", "timeout": 5 }
+    ],
+    "preToolUse": [
+      { "command": "./hooks/cursor-adapter.sh preToolUse", "type": "command", "timeout": 5, "matcher": "Write|Edit|MultiEdit" }
+    ],
+    "afterFileEdit": [
+      { "command": "./hooks/cursor-adapter.sh afterFileEdit", "type": "command", "timeout": 10 }
+    ],
+    "postToolUse": [
+      { "command": "./hooks/cursor-adapter.sh postToolUse", "type": "command", "timeout": 5 }
+    ],
+    "beforeShellExecution": [
+      { "command": "./hooks/cursor-adapter.sh beforeShellExecution", "type": "command", "timeout": 5 }
+    ],
+    "afterShellExecution": [
+      { "command": "./hooks/cursor-adapter.sh afterShellExecution", "type": "command", "timeout": 10 }
+    ],
+    "stop": [
+      { "command": "./hooks/cursor-adapter.sh stop", "type": "command", "timeout": 10 }
+    ]
+  }
+}

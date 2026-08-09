@@ -1,0 +1,36 @@
+# =============================================================================
+# Sample .aider.conf.yml fragment for the agent-comms Aider fork.
+#
+#   ⚠️ UNTESTED. Merge the bits you want into your real ~/.aider.conf.yml or
+#      <repo>/.aider.conf.yml. See ../../docs/porting/aider.md §3.6.
+#      Config precedence: home dir -> repo root -> cwd (later wins).
+#      Ref: https://aider.chat/docs/config/aider_conf.html
+# =============================================================================
+
+# Load the comms usage brief (and your own conventions) as read-only context so
+# the model knows the /run comms.sh verbs and how to treat [agent-comms] blocks.
+# NOTE: read-only files are loaded at ADD time; Aider does not reliably re-read
+# them if they change on disk (issues #557 / #3007), so this delivers the brief
+# at startup, NOT per-turn. Per-turn message delivery is pull-based (/run) — see
+# CONVENTIONS.md and the porting guide §3.3.
+read:
+  - CONVENTIONS.md
+
+# Keep auto-commit ON — it is the fork's primary after-edit signal. The commit
+# watcher relies on the "(aider)" author attribution, which is also default-on.
+auto-commits: true
+attribute-author: true       # commit author name gets "(aider)" — watcher keys on this
+attribute-committer: true
+
+# --- OPTIONAL: alternative after-edit signal via the lint-cmd hook -------------
+# Fires closer to the edit than commit-polling, but only for Aider-edited files
+# and its stdout is seen by the LLM. Point the wrapper at your real linter.
+# lint-cmd:
+#   - "python: /absolute/path/to/forks/aider/aider-lint-hook.sh flake8 --max-line-length=100"
+
+# --- Per-session chat history --------------------------------------------------
+# The aider-comms wrapper already passes --chat-history-file per session on the
+# command line (so concurrent sessions don't collide and the v4 transcript
+# mirror can attribute turns). Do NOT also pin chat-history-file here, or the
+# wrapper's per-session path is overridden. Left here as documentation only:
+# chat-history-file: .aider.chat.history.md

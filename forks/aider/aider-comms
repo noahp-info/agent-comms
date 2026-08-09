@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+#
+# aider-comms — agent-comms launcher wrapper for Aider.
+#
+#   ⚠️ UNTESTED SKELETON. Has NOT been run against a real Aider install.
+#      See ../../docs/porting/aider.md for the honest design + verdicts.
+#      Debug before relying on any of this.
+#
+# WHAT IT DOES (replaces the Claude Code hook wiring, which Aider lacks):
+#   1. Mint a session_id (uuid) and a display name.
+#   2. Write a Claude-Code-shaped registry file so the UNMODIFIED agent-comms
+#      core (bin/comms.sh + viewer/server.py) sees this Aider process as a live
+#      session: $COMMS_SESSIONS_DIR/<pid>.json.
+#   3. Append {session_id,name} to COMMS_NAMES_FILE for name resolution.
+#   4. Fire hook-join (session start).
+#   5. Start git-commit-watcher.sh in the background (the after-edit signal).
+#   6. exec the real `aider`, giving it a per-session --chat-history-file so
+#      concurrent sessions don't collide (and so the v4 transcript mirror can
+#      attribute turns). pid stays this process's pid -> kill -0 liveness works.
+#   7. On exit: fire hook-leave, stop the watcher, remove the registry file.
+#
+# CONFIG (env):
+#   COMMS_SH            path to installed comms.sh   (default: ~/.claude/scripts/comms.sh)
+#   COMMS_SESSIONS_DIR  registry dir                 (default: ~/.claude/sessions)
+#   COMMS_NAMES_FILE    names file                   (default: ~/.claude/.state/session-names.jsonl)
+#   AIDER_BIN           real aider binary            (default: aider on PATH)
+#   AIDER_COMMS_NAME    display name                 (default: aider@<host>:<pid-ish>)
+#   AIDER_COMMS_NO_WATCHER=1  skip the git-commit watcher (presence-only mode)
+#
+set -uo pipefail
+
+COMMS_SH="${COMMS_SH:-$HOME/.claude/scripts/comms.sh}"
+COMMS_SESSIONS_DIR="${COMMS_SESSIONS_DIR:-$HOME/.claude/sessions}"
+COMMS_NAMES_FILE="${COMMS_NAMES_FILE:-$HOME/.claude/.state/session-names.jsonl}"
+AIDER_BIN="${AIDER_BIN:-aider}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+WATCHER="$HERE/git-commit-watcher.sh"
+
+now_ms() { echo "$(( $(date +%s) * 1000 ))"; }
+
+new_uuid() {
+  if command -v uuidgen >/dev/null 2>&1; then
+    uuidgen | tr 'A-Z' 'a-z'
+  else
+    # Fallback: derive a stable-ish id. NOT a real uuid; good enough for a skeleton.
+    printf '%s-%s-%s' "$(date +%s)" "$$" "$RANDOM" | shasum -a 256 2>/dev/null | cut -c1-32 \
+      || printf 'aider-%s-%s' "$$" "$RANDOM"
+  fi
+}
+
+# --- git repo root (best-effort; non-git cwd -> core is a silent no-op anyway) --
+CWD="$PWD"
+REPO_ROOT="$(GIT_OPTIONAL_LOCKS=0 git -C "$CWD" rev-parse --show-toplevel 2>/dev/null || echo "$CWD")"
+
+SID="$(new_uuid)"
+NAME="${AIDER_COMMS_NAME:-aider@$(hostname -s 2>/dev/null || echo host)-${SID:0:4}}"
+REG_FILE="$COMMS_SESSIONS_DIR/$$.json"          # <pid>.json, pid = THIS process
+HIST_FILE="$CWD/.aider.chat.history.$SID.md"    # per-session transcript (v4 mirror)
+
+mkdir -p "$COMMS_SESSIONS_DIR" "$(dirname "$COMMS_NAMES_FILE")" 2>/dev/null
+
+# --- write the registry file in the shape the core already parses ---------------
+# Fields: pid, sessionId, cwd, name, status, updatedAt  (see SPEC "Liveness / roster")
+write_registry() {
+  local status="${1:-idle}"
+  # No jq dependency here on purpose; keep the wrapper light. Values are ours,
+  # so basic quoting is sufficient for this skeleton (harden if names can contain ").
+  cat > "$REG_FILE" 2>/dev/null <<EOF
+{"pid":$$,"sessionId":"$SID","cwd":"$CWD","name":"$NAME","status":"$status","updatedAt":$(now_ms)}
+EOF
+}
+write_registry idle
+
+# --- names file (so session_name() resolves to $NAME) ---------------------------
+printf '{"session_id":"%s","name":"%s","ts":%s}\n' "$SID" "$NAME" "$(now_ms)" \
+  >> "$COMMS_NAMES_FILE" 2>/dev/null || true
+
+# --- session start: fire hook-join with a synthetic Claude-Code-style payload ---
+# hook-join reads .session_id and .cwd from stdin (see SPEC "hook-join").
+if [ -x "$COMMS_SH" ] || [ -f "$COMMS_SH" ]; then
+  printf '{"session_id":"%s","cwd":"%s","hook_event_name":"SessionStart","source":"startup"}\n' \
+    "$SID" "$CWD" | CLAUDE_SESSION_ID="$SID" bash "$COMMS_SH" hook-join >/dev/null 2>&1 || true
+fi
+
+# --- start the git-commit watcher (the after-edit -> hook-touch bridge) ---------
+WATCHER_PID=""
+if [ "${AIDER_COMMS_NO_WATCHER:-0}" != "1" ] && [ -f "$WATCHER" ]; then
+  COMMS_SH="$COMMS_SH" bash "$WATCHER" "$SID" "$REPO_ROOT" "$CWD" >/dev/null 2>&1 &
+  WATCHER_PID=$!
+fi
+
+# --- teardown: leave + stop watcher + remove registry ---------------------------
+cleanup() {
+  [ -n "$WATCHER_PID" ] && kill "$WATCHER_PID" 2>/dev/null
+  if [ -f "$COMMS_SH" ]; then
+    printf '{"session_id":"%s","cwd":"%s","hook_event_name":"SessionEnd"}\n' "$SID" "$CWD" \
+      | CLAUDE_SESSION_ID="$SID" bash "$COMMS_SH" hook-leave >/dev/null 2>&1 || true
+  fi
+  rm -f "$REG_FILE" 2>/dev/null
+}
+trap cleanup EXIT INT TERM
+
+# --- exec the real aider --------------------------------------------------------
+# Give it a per-session chat history file for the transcript mirror. Everything
+# after this is Aider; the watcher + registry represent us to the room.
+export CLAUDE_SESSION_ID="$SID"   # lets `comms.sh <verb>` from inside /run resolve "my sid"
+exec "$AIDER_BIN" --chat-history-file "$HIST_FILE" "$@"

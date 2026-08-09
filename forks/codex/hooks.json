@@ -1,0 +1,127 @@
+{
+  "_README": "UNTESTED Codex CLI hook config — the Codex analogue of install/hooks.json. Merge into ~/.codex/hooks.json (or [hooks] tables in ~/.codex/config.toml). Codex's hooks.json shares Claude's nested {event:[{matcher,hooks:[...]}]} shape, so this mirrors the original with three changes: (a) tool matchers remapped to Codex tool names, (b) commands point at ~/.codex/scripts/, (c) SessionStart uses Codex's source values. EVERY matcher marked VERIFY must be confirmed against a real Codex install (see docs/porting/codex.md §9). Codex may require you to TRUST these hooks before they run.",
+
+  "_VERIFY_tool_names": "Codex edits via 'apply_patch' (not Edit|Write|MultiEdit) and shells via its exec tool surfaced to matchers as (candidates) 'Bash' | 'exec_command' | 'shell' | 'local_shell'. Log tool_name from a throwaway PreToolUse hook and fix the matchers below before trusting this.",
+
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.codex/scripts/session-registry-shim.sh start",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "$HOME/.codex/scripts/comms.sh hook-join",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.codex/scripts/session-registry-shim.sh busy",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "$HOME/.codex/scripts/comms.sh hook-inject",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+
+    "PreToolUse": [
+      {
+        "_VERIFY": "apply_patch is Codex's file-edit tool. hook-warn must parse affected paths out of the apply_patch tool_input (a patch/command string), NOT .tool_input.file_path — see docs/porting/codex.md §3(#2).",
+        "matcher": "apply_patch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.codex/scripts/comms.sh hook-warn",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "_VERIFY": "shell-tool matcher name unconfirmed — Bash|exec_command|shell|local_shell.",
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.codex/scripts/comms.sh hook-bash-pre",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+
+    "PostToolUse": [
+      {
+        "_VERIFY": "apply_patch payload path-extraction applies here too (hook-touch).",
+        "matcher": "apply_patch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.codex/scripts/comms.sh hook-touch",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "_VERIFY": "shell-tool matcher name unconfirmed.",
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.codex/scripts/comms.sh hook-bash-post",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.codex/scripts/session-registry-shim.sh idle",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "$HOME/.codex/scripts/comms.sh hook-stop",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+
+    "SessionEnd": [
+      {
+        "_VERIFY": "SessionEnd is advisory with a ~1s timeout and may not fire on crash/kill; comms.sh gc's kill -0 reaping is the real backstop.",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.codex/scripts/session-registry-shim.sh end",
+            "timeout": 1
+          },
+          {
+            "type": "command",
+            "command": "$HOME/.codex/scripts/comms.sh hook-leave",
+            "timeout": 1
+          }
+        ]
+      }
+    ]
+  }
+}

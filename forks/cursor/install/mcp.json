@@ -1,0 +1,13 @@
+{
+  "_comment": "UNTESTED TEMPLATE. Merge into .cursor/mcp.json (project) or ~/.cursor/mcp.json (global). Same shape as Claude Desktop's mcpServers. Registers the comms MCP server (mcp/comms-mcp.mjs) which exposes the agent-facing verbs (comms_status/who/log/say/dm/status_msg/inbox) by shelling to the reused comms.sh. NO comms_steer tool is exposed — steers are operator-only (SPEC.md v2 producer guard). Adjust the absolute path to comms-mcp.mjs at install time.",
+  "mcpServers": {
+    "agent-comms": {
+      "command": "node",
+      "args": ["${HOME}/.cursor/scripts/comms-mcp/comms-mcp.mjs"],
+      "env": {
+        "COMMS_SH": "${HOME}/.cursor/scripts/comms.sh",
+        "COMMS_SESSIONS_DIR": "${HOME}/.cursor/.state/comms-sessions"
+      }
+    }
+  }
+}
