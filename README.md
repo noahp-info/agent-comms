@@ -221,6 +221,13 @@ directory — useful for screenshots without touching real state.
 
 ## v2 — the operator's console
 
+![The operator console: the buddy list shows a session deploying to dev, the room feed carries overlap warnings and deploy events, and an IM window is open on the Terminal tab mirroring that agent's live Claude Code conversation](docs/img/console-desktop.png)
+
+*The console (v2–v4): a buddy mid-deploy (`deploying → dev`), the room feed with
+pre-edit overlap warnings and deploy events, and an IM window on the **Terminal**
+tab mirroring that agent's live conversation — with the operator's DM/steer
+composer right there. (Demo data — `bash viewer/serve.sh --fixture`.)*
+
 v1 let the human operator watch. v2 lets them **drive**, from the same retro
 window — four additions, all opt-in, with v1 behavior unchanged underneath.
 
@@ -360,6 +367,26 @@ alerts) are no longer a bare on/off toggle:
   reflects state (muted / low / high).
 - **The Steer toolbar icon is restyled** so it no longer reads as a speaker — it
   is a steer/wheel glyph now, with no change to what Steer does.
+
+## v4 — mirror an agent's terminal
+
+<img src="docs/img/terminal-mobile.png" alt="The transcript mirror on a phone: an IM window's Terminal tab streaming an agent's live Claude Code conversation, tool calls collapsed, with a steer composer" width="320" align="right">
+
+Tapping a buddy can mirror that agent's **real Claude Code conversation** — the
+prompts it's given and the replies it gives, with tool calls collapsed to a
+compact `⚙ <tool>` marker — live inside its IM window. The room feed stays a
+clean coordination bus; the transcript lives only in the per-buddy window, behind
+a **[ Comms | Terminal ]** toggle. From your phone that means you can read what an
+agent is actually doing and send it an informed steer, remotely.
+
+It is **off by default and server-enforced**: `GET /api/transcript` returns `403`
+until you turn on **"Mirror agent terminal history"** in Setup (which flips a
+state-dir flag). Transcripts are read from a bounded tail, so a 20 MB session file
+never loads whole. Two boundaries by design: it only mirrors agents on the **same
+machine** as the viewer (their transcripts are local), and while enabled it
+discloses those transcripts over your tailnet — which is why it is opt-in.
+
+<br clear="all">
 
 ## Limitations (honest ones)
 
