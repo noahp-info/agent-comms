@@ -202,7 +202,13 @@ viewer_server_start() {
     exec python3 "$sp") > "$SCEN_ROOT/server.log" 2>&1 &
   SERVER_PID=$!
   printf '%s\n' "$SERVER_PID" >> "$SCEN_ROOT/pids"
-  while [ "$i" -lt 50 ]; do
+  # Startup budget scales with HARNESS_TIMING_SLACK: python3 cold-start on a
+  # shared CI runner can take several seconds (the process is alive but not yet
+  # bound). Base 10s local, ×slack on CI. This bounds only startup, not the
+  # per-hook wall-time assertions.
+  local maxwait=$(( 100 * ${HARNESS_TIMING_SLACK:-1} ))
+  case "$maxwait" in *[!0-9]*|''|0) maxwait=100 ;; esac
+  while [ "$i" -lt "$maxwait" ]; do
     if python3 -c "import socket,sys
 s=socket.socket(); s.settimeout(0.2)
 sys.exit(0 if s.connect_ex(('127.0.0.1',$SERVER_PORT))==0 else 1)" 2>/dev/null; then
@@ -215,7 +221,7 @@ sys.exit(0 if s.connect_ex(('127.0.0.1',$SERVER_PORT))==0 else 1)" 2>/dev/null; 
     sleep 0.1
     i=$((i + 1))
   done
-  fail "viewer/server.py never started listening on 127.0.0.1:$SERVER_PORT within 5s: $(tail -2 "$SCEN_ROOT/server.log" 2>/dev/null | tr '\n' ' ')"
+  fail "viewer/server.py never started listening on 127.0.0.1:$SERVER_PORT within $((maxwait / 10))s: $(tail -2 "$SCEN_ROOT/server.log" 2>/dev/null | tr '\n' ' ')"
 }
 
 viewer_server_stop() {
