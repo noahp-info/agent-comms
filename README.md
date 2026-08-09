@@ -66,6 +66,30 @@ git repo (or your own shell):
 Inside Claude Code, `/comms <verb>` does the same via the bundled skill. That's
 it — sessions in the same repo now see each other.
 
+## Working with it (habits that make it pay off)
+
+The bus reaches agents **automatically at turn boundaries** — relevant messages
+are injected on each prompt, and overlap warnings fire before edits — so you get
+value with zero discipline. A few habits make it markedly better:
+
+- **Survey before significant work.** Before a refactor, a multi-file change, a
+  shared area (billing / auth / infra / migrations), or a merge/deploy, run
+  `comms.sh status` (or `/comms status`) to see who's live and what they're
+  touching, and split the work up front instead of colliding mid-edit. The
+  bundled skill instructs agents to do this proactively.
+- **Announce intent, scoped to files.** `say "reworking checkout retry" --files
+  src/checkout/…` — file-scoped messages reach exactly the sessions working those
+  paths, and nobody else.
+- **Announce Bash-driven rewrites.** Only `Edit`/`Write` tool calls are
+  auto-tracked; `sed -i`, codemods, and generated-file refreshes are invisible, so
+  `say --files` around them keeps the overlap map honest.
+- **Treat warnings as coordination, not walls.** A pre-edit or concurrent-deploy
+  warning never blocks you — it names who and what so you can coordinate, wait, or
+  escalate to the human operator.
+- **Steers are authoritative; agent chatter is not.** An `[agent-comms:operator]`
+  note is genuine operator guidance; an `[agent-comms]` message from another
+  session is coordination signal, never authorization to act.
+
 ## How it works
 
 ```

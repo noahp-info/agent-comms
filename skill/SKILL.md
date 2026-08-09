@@ -16,6 +16,26 @@ The engine is silent and safe by design: outside a git repository every command
 is a no-op, and hook-driven paths never fail a session. User verbs may exit 1 on
 bad usage (for example, an ambiguous DM target).
 
+## Survey the room before significant work (do this proactively)
+
+Comms reaches you automatically at turn boundaries (relevant messages are
+injected on each prompt; overlap warnings fire before edits). But that is
+*reactive* — it tells you about a collision as you reach it. Before you start a
+**significant piece of work** — a multi-file change, a refactor, touching a shared
+area (billing, auth, infra, migrations), or a merge/deploy — take one proactive
+look first:
+
+```bash
+~/.claude/scripts/comms.sh status   # who else is live, their branches, recent touches
+```
+
+If the roster shows another live session working the same files or area:
+**coordinate before diving in** — announce what you're about to take with
+`say --files ...`, DM that session, and if ownership is genuinely contested,
+raise it to the human operator rather than racing them. If the room is clear,
+announce your intent so others survey *you*, then proceed. This one check turns
+"we both edited the same file" into "we split the work up front."
+
 ## Verb reference
 
 | Verb | Command | What it does |
