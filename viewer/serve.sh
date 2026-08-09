@@ -93,6 +93,8 @@ STATE_DIR="${COMMS_STATE_DIR:-$HOME/.claude/.state/comms}"
 SESSIONS_DIR="${COMMS_SESSIONS_DIR:-$HOME/.claude/sessions}"
 NAMES_FILE="${COMMS_NAMES_FILE:-$HOME/.claude/.state/session-names.jsonl}"
 NOW_MS="${COMMS_NOW_MS:-$(date +%s000)}"
+# Claude Code transcript store (v4 transcript mirror). Overridable for tests.
+PROJECTS_DIR="${AC_PROJECTS_DIR:-$HOME/.claude/projects}"
 
 slugify() {
   printf '%s' "$1" | tr -c 'a-zA-Z0-9' '-' | tr -s '-' | sed -e 's/^-*//' -e 's/-*$//'
@@ -274,6 +276,7 @@ export AC_PORT="$PORT"
 export AC_NO_OPEN="$NO_OPEN"
 export AC_FIXTURE="$FIXTURE"
 export AC_COMMS_SH="$COMMS_SH"
+export AC_PROJECTS_DIR="$PROJECTS_DIR"
 
 if [ "$RESIDENT" -eq 1 ]; then
   # Detached mode: the server outlives this shell. It writes viewer.json with

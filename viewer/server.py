@@ -31,6 +31,14 @@ the operator identity -- session_id "operator", name "operator (viewer)"):
   POST /api/mute   {sid, on}
   POST /api/pause  {sid?|room, on}
 
+Transcript mirror (v4 -- OFF by default, server-enforced opt-in):
+  POST /api/transcript-mirror {on}   operator-authed; creates/removes the
+                                     $COMMS_STATE_DIR/transcript-mirror.enabled flag
+  GET  /api/transcript?sid=&since=   403 unless the flag file exists; otherwise
+                                     mirrors that agent's Claude Code transcript
+                                     (user prompts + assistant replies, tool
+                                     calls collapsed) as {next, lines, rotated}.
+
 Auth rule (reads AND writes; the socket always binds loopback only):
   1. A request bearing NO Tailscale identity header is always authorized --
      fronting configured or not. Any local process already has direct
@@ -65,6 +73,9 @@ REQ_PORT = os.environ.get("AC_PORT", "")
 FIXTURE = os.environ.get("AC_FIXTURE") == "1"
 NO_OPEN = os.environ.get("AC_NO_OPEN") == "1"
 COMMS_SH = os.environ.get("AC_COMMS_SH", "")
+# Claude Code transcript store: <projects>/<slug>/<sid>.jsonl. Overridable for
+# tests (never point at the real ~/.claude/projects in a test).
+PROJECTS_DIR = os.environ.get("AC_PROJECTS_DIR") or os.path.expanduser("~/.claude/projects")
 
 CACHE = os.path.join(STATE_DIR, "cwd-cache.tsv")
 
@@ -72,8 +83,14 @@ OPERATOR_SID = "operator"
 OPERATOR_NAME = "operator (viewer)"
 
 ROOM_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*$")
+# Session ids are UUID-shaped; the strict charset (no '.', no '/') makes path
+# traversal via ../ impossible when composing the transcript path.
+SID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 MAX_BODY = 256 * 1024
 COMMS_TIMEOUT_S = 15
+TRANSCRIPT_TAIL = 256 * 1024       # initial-load bounded tail (never load a 20MB file whole)
+TRANSCRIPT_MSG_CAP = 2000          # per-message text cap
+MIRROR_FLAG = "transcript-mirror.enabled"
 
 
 # ---------------------------------------------------------------- helpers ----
@@ -269,12 +286,148 @@ def messages(key, since):
     return resp
 
 
+# ------------------------------------------------------- transcript mirror ---
+
+def mirror_flag_path():
+    return os.path.join(STATE_DIR, MIRROR_FLAG)
+
+
+def mirror_enabled():
+    return os.path.exists(mirror_flag_path())
+
+
+def sid_cwd(sid):
+    """Resolve a session id to its cwd via the live roster/registry. Empty
+    string if the sid has no live registry entry (transcript then degrades to
+    an empty state -- same-machine only)."""
+    for _pid, o in session_entries():
+        s = o.get("sessionId") or o.get("session_id") or ""
+        if s == sid:
+            return o.get("cwd") or ""
+    return ""
+
+
+def transcript_path(sid):
+    """<projects>/<slug>/<sid>.jsonl, where slug = the session cwd with every
+    non-[A-Za-z0-9] char replaced by '-'. None if the cwd is unresolvable."""
+    cwd = sid_cwd(sid)
+    if not cwd:
+        return None
+    slug = re.sub(r"[^A-Za-z0-9]", "-", cwd)
+    return os.path.join(PROJECTS_DIR, slug, sid + ".jsonl")
+
+
+def _clean_message(obj):
+    """Render ONE Claude Code transcript record to {role, text, ts?}, or None
+    to drop it. Keeps type user/assistant only (meta types dropped). Assistant
+    text blocks are concatenated; tool_use/tool_result collapse to a compact
+    '⚙ <tool>' marker -- never raw args/results. Text capped ~2000 chars."""
+    if not isinstance(obj, dict):
+        return None
+    role = obj.get("type")
+    if role not in ("user", "assistant"):
+        return None
+    msg = obj.get("message")
+    if not isinstance(msg, dict):
+        msg = obj
+    content = msg.get("content")
+    parts = []
+    if isinstance(content, str):
+        if content:
+            parts.append(content)
+    elif isinstance(content, list):
+        for block in content:
+            if isinstance(block, str):
+                if block:
+                    parts.append(block)
+                continue
+            if not isinstance(block, dict):
+                continue
+            btype = block.get("type")
+            if btype == "text":
+                t = block.get("text")
+                if isinstance(t, str) and t:
+                    parts.append(t)
+            elif btype == "tool_use":
+                name = block.get("name")
+                parts.append("⚙ %s" % (name if isinstance(name, str) and name else "tool"))
+            elif btype == "tool_result":
+                parts.append("⚙ result")
+            # thinking / image / other blocks: dropped (not part of the CLI text flow)
+    text = "\n".join(parts).strip()
+    if not text:
+        return None
+    if len(text) > TRANSCRIPT_MSG_CAP:
+        text = text[:TRANSCRIPT_MSG_CAP]
+    line = {"role": role, "text": text}
+    ts = obj.get("timestamp")
+    if ts is not None:
+        line["ts"] = ts
+    return line
+
+
+def transcript(sid, since):
+    """Mirror the sid's Claude Code transcript. Bounded tail on initial load
+    (since 0/absent), byte-offset resume otherwise. Missing file -> empty (never
+    404). Tolerant JSONL parse (bad lines skipped)."""
+    resp = {"next": 0, "rotated": False, "lines": []}
+    path = transcript_path(sid)
+    if not path or not os.path.isfile(path):
+        return resp
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return resp
+    if since < 0:
+        since = 0
+    if since > size:
+        resp["rotated"] = True
+        since = 0
+    start = since
+    skip_partial = False
+    if start == 0 and size > TRANSCRIPT_TAIL:
+        start = size - TRANSCRIPT_TAIL
+        skip_partial = True
+    try:
+        with open(path, "rb") as f:
+            f.seek(start)
+            if skip_partial:
+                start += len(f.readline())  # drop the partial first line
+            buf = f.read(size - start)
+    except OSError:
+        resp["next"] = since
+        return resp
+    lines = []
+    pos = 0
+    while True:
+        nl = buf.find(b"\n", pos)
+        if nl == -1:
+            break  # trailing partial line: leave for the next poll
+        raw = buf[pos:nl]
+        pos = nl + 1
+        try:
+            o = json.loads(raw)
+        except Exception:
+            continue  # tolerant: skip bad/torn lines
+        clean = _clean_message(o)
+        if clean is not None:
+            lines.append(clean)
+    resp["next"] = start + pos
+    resp["lines"] = lines
+    return resp
+
+
 def room_info(key):
     room = read_json_file(os.path.join(room_dir(key), "room.json")) or {"room_key": key}
     flags = {
         "paused": os.path.exists(os.path.join(room_dir(key), "paused")),
         "paused_sids": [],
         "muted_sids": [],
+        # v4: surface the transcript-mirror opt-in here (an always-200 endpoint)
+        # so the client never has to probe the 403-gated /api/transcript just to
+        # learn whether mirroring is on — probing it logged a console error on
+        # every default (mirror-off) page load.
+        "transcript_mirror": mirror_enabled(),
     }
     try:
         fns = os.listdir(room_dir(key))
@@ -504,6 +657,21 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError:
                     since = 0
                 self._json(messages(key, since))
+            elif url.path == "/api/transcript":
+                # Server-enforced gate: no flag file -> 403, even for a stale
+                # client. (Auth already passed above; this is the opt-in gate.)
+                if not mirror_enabled():
+                    self._json({"ok": False, "error": "transcript mirror disabled"}, code=403)
+                    return
+                sid = q.get("sid", [""])[0]
+                if not sid or not SID_RE.match(sid):
+                    self._json({"ok": False, "error": "invalid sid"}, code=400)
+                    return
+                try:
+                    since = int(q.get("since", ["0"])[0])
+                except ValueError:
+                    since = 0
+                self._json(transcript(sid, since))
             elif url.path == "/api/rooms":
                 self._json(list_rooms())
             elif url.path == "/api/export":
@@ -566,6 +734,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/steer": self._post_steer,
                 "/api/mute": self._post_mute,
                 "/api/pause": self._post_pause,
+                "/api/transcript-mirror": self._post_transcript_mirror,
             }.get(url.path)
             if route is None:
                 self._send(404, "text/plain; charset=utf-8", b"not found")
@@ -667,6 +836,27 @@ class Handler(BaseHTTPRequestHandler):
         # session; the operator's authenticated console is the actor.
         rc, out, err = run_comms(["mute" if on else "unmute"], key, sid=sid)
         self._finish(rc, out, err)
+
+    def _post_transcript_mirror(self, req):
+        """Toggle the server-enforced transcript-mirror gate. on:true creates
+        $COMMS_STATE_DIR/transcript-mirror.enabled (empty); on:false removes
+        it. Operator-authenticated via the shared do_POST auth check."""
+        on = req.get("on")
+        if not isinstance(on, bool):
+            return self._bad('"on" must be true or false')
+        flag = mirror_flag_path()
+        try:
+            if on:
+                os.makedirs(STATE_DIR, exist_ok=True)
+                open(flag, "a", encoding="utf-8").close()  # touch empty file
+            else:
+                try:
+                    os.remove(flag)
+                except FileNotFoundError:
+                    pass
+            self._json({"ok": True, "result": "on" if on else "off"})
+        except OSError as exc:
+            self._json({"ok": False, "error": str(exc)}, code=502)
 
     def _post_pause(self, req):
         on = req.get("on", True)

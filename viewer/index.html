@@ -321,6 +321,56 @@
   .imfeed .dmtag, #feed .dmtag { color:#a00000; font-size:10px; font-weight:bold; }
   .dmmsg { background:#fdf3d8; }
 
+  /* ---------------------------------------------- IM [Comms|Terminal] ----- */
+  /* segmented header toggle inside each per-buddy IM window */
+  .imtoggle { flex:none; display:flex; gap:0; padding:2px 3px 0; user-select:none; }
+  .imtoggle .seg {
+    padding:3px 14px 2px; background:#d4d0c8; color:#404040; font-weight:bold;
+    box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #fff,
+                inset -2px -2px #808080, inset 2px 2px #dfdfdf;
+    display:flex; align-items:center; gap:4px; white-space:nowrap;
+  }
+  .imtoggle .seg:active {
+    box-shadow: inset -1px -1px #fff, inset 1px 1px #0a0a0a,
+                inset -2px -2px #dfdfdf, inset 2px 2px #808080;
+  }
+  .imtoggle .seg.active {
+    color:#000;
+    box-shadow: inset -1px -1px #fff, inset 1px 1px #0a0a0a,
+                inset -2px -2px #dfdfdf, inset 2px 2px #808080;
+  }
+  .imtoggle .seg svg { width:12px; height:12px; flex:none; }
+  .imtoggle .liveled { width:7px; height:7px; border-radius:50%; background:#00a000;
+    box-shadow:0 0 3px #00d000; margin-left:2px; animation:blink 1.3s steps(1) infinite; }
+
+  /* the mirrored transcript pane — CLI / log flow, distinct from the chat feed */
+  .imterm {
+    flex:1; overflow-y:scroll; overflow-x:hidden; margin:0 1px; padding:6px 9px;
+    background:#0a0a0a; color:#d6d6d6;
+    font-family:"Courier New", Courier, monospace;
+    font-size:var(--feed-fs, 13px); line-height:1.5;
+    box-shadow: inset -1px -1px #fff, inset 1px 1px #808080,
+                inset -2px -2px #dfdfdf, inset 2px 2px #404040;
+  }
+  .imterm .tline { margin:0 0 7px; white-space:pre-wrap; word-wrap:break-word; overflow-wrap:anywhere; }
+  .imterm .trole {
+    display:inline-block; font-weight:bold; letter-spacing:.5px; margin-right:6px;
+  }
+  .imterm .tline.user .trole { color:#ffd200; }        /* operator / user prompt = amber */
+  .imterm .tline.user .ttext { color:#f4f4f4; }
+  .imterm .tline.asst .trole { color:#5fd7a0; }         /* assistant = terminal green */
+  .imterm .tline.asst .ttext { color:#cfe8db; }
+  .imterm .tline .tool { color:#8aa6cc; font-style:italic; }  /* collapsed ⚙ tool marker */
+  .imterm .tts { color:#6f6f6f; font-size:.82em; margin-left:6px; }
+  .imterm .termnote {
+    color:#d0d0d0; font-family:Tahoma, Verdana, sans-serif; font-size:12px;
+    font-style:italic; padding:9px 3px; line-height:1.5;
+  }
+  .imterm .termhead {
+    color:#8f8f8f; font-family:Tahoma, Verdana, sans-serif; font-size:10px;
+    padding:0 0 6px; border-bottom:1px dotted #2a2a2a; margin-bottom:7px; user-select:none;
+  }
+
   .warnbox {
     margin:4px 0; padding:5px 7px 5px 30px; position:relative;
     background:#ffffe1;
@@ -513,7 +563,8 @@
     .toolbtn { width:44px; height:40px; }
     button.b98 { min-height:40px; }
     textarea.composer { height:64px; font-size:16px; } /* >=16px: no iOS focus-zoom */
-    #feed, .imfeed { font-size:var(--feed-fs, 14px); }
+    #feed, .imfeed, .imterm { font-size:var(--feed-fs, 14px); }
+    .imtoggle .seg { min-height:40px; padding:0 16px; font-size:12px; }
     #fmtbar { display:none; }  /* main-window format bar hidden on mobile... */
     .imchild .fmtbar { display:flex; }  /* ...but keep it in the IM composer (edit) so Font/size stays reachable */
     .bigbtn.dim { display:none; } /* decorative Expressions/Games yield tap room */
@@ -685,6 +736,15 @@
       alert on overlap warnings and sessions awaiting operator input. Every sound
       plays at this level; 0 mutes them. The level is remembered locally and shared
       with the speaker control in the buddy-list toolbar.</div>
+      <div class="groove" style="height:2px;margin:10px 0 8px"></div>
+      <label for="setupMirror" style="display:flex;align-items:flex-start;gap:7px;line-height:1.4">
+        <input type="checkbox" id="setupMirror" style="margin-top:2px;flex:none">
+        <span>Mirror agent terminal history <b>(off by default)</b></span>
+      </label>
+      <div class="shint">Server-enforced opt-in. When on, each buddy&rsquo;s IM window
+      can switch to a <b>Terminal</b> tab that mirrors that agent&rsquo;s live Claude Code
+      conversation (its prompts and replies, tool calls collapsed). This widens what
+      this viewer discloses over the tailnet &mdash; leave it off unless you need it.</div>
     </div>
     <div class="drow">
       <button class="b98" id="sndTest">Test</button>
@@ -879,6 +939,7 @@
                              // comms hooks (started before install / not cycled)
                              // and cannot RECEIVE — it is a write-only target.
   var ghosts = [];           // pending optimistic echoes: { kind,to,text,note,els[] }
+  var mirrorEnabled = null;  // v4 transcript-mirror opt-in: null unknown, true/false known (from the server gate)
 
   /* Single z-index raiser for every window. The modal #dlg is special: it must
      ALWAYS stack above its full-viewport #dlgShade (which showDlg keeps in the
@@ -976,6 +1037,48 @@
       msg = "Cannot reach the viewer server to " + what + " — it may be down. The viewer will keep reconnecting.";
     }
     showDlg(msg);
+  }
+
+  /* ---------------------------------------------------- transcript mirror --
+     v4: an agent's real Claude Code conversation, mirrored into the per-buddy
+     IM window. Opt-in is server-enforced — GET /api/transcript is 403 until the
+     operator flips the Setup checkbox (POST /api/transcript-mirror {on}). */
+  function setMirrorState(on, notify) {
+    on = !!on;
+    var changed = mirrorEnabled !== on;
+    mirrorEnabled = on;
+    var cb = $("setupMirror");
+    if (cb && cb.checked !== on) cb.checked = on;
+    /* A deliberate/probe-driven change updates every OPEN terminal pane at once
+       (poll-driven confirmations pass notify:false to avoid self-re-kicking). */
+    if (changed && notify) {
+      for (var s in imWins) {
+        if (imWins[s] && imWins[s].onMirrorChange) imWins[s].onMirrorChange(on);
+      }
+    }
+  }
+  /* Read the opt-in from the always-200 /api/room flag, NOT the 403-gated
+     /api/transcript — probing the gated endpoint logged a console error on
+     every default (mirror-off) load. The room poll keeps this fresh; this
+     one-shot just makes Setup accurate the instant it opens. */
+  function probeMirror() {
+    fetch(apiUrl("/api/room"), { cache: "no-store" })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        if (d && d.flags && typeof d.flags.transcript_mirror !== "undefined") {
+          setMirrorState(!!d.flags.transcript_mirror, true);
+        }
+      })
+      .catch(function () { /* server down — leave state unknown */ });
+  }
+  function toggleMirror(on) {
+    return apiPost("/api/transcript-mirror", { on: !!on })
+      .then(function () { setMirrorState(on, true); })
+      .catch(function (e) {
+        var cb = $("setupMirror"); if (cb) cb.checked = !on; /* revert */
+        writeFail(e, on ? "enable agent terminal mirroring" : "disable agent terminal mirroring");
+        throw e;
+      });
   }
 
   /* ---------------------------------------------------------- feed ------ */
@@ -1161,6 +1264,32 @@
 
   function scopedMatch(m, sid) {
     return (m.session_id === sid) || (m.to === sid);
+  }
+
+  /* Build one mirrored-transcript line. Server sends {role, text, ts?} already
+     cleaned (assistant tool calls collapsed to a "⚙ <tool>" marker). We render
+     it as CLI flow: a bold role prompt + the text, user vs assistant distinct.
+     Any ⚙ tool markers in the text get a muted style without exposing args. */
+  function termRoleLabel(role) {
+    return role === "user" ? "operator ❯" : "agent ❯";
+  }
+  function termTextHtml(text) {
+    var out = esc(text == null ? "" : text);
+    /* highlight collapsed tool markers (⚙ tool) — never raw args/results */
+    out = out.replace(/⚙[^\n]*/g, function (seg) {
+      return "<span class='tool'>" + seg + "</span>";
+    });
+    return out.replace(/\n/g, "<br>");
+  }
+  function buildTermLine(ln) {
+    var role = ln.role === "user" ? "user" : "asst";
+    var div = document.createElement("div");
+    div.className = "tline " + role;
+    var html = "<span class='trole'>" + esc(termRoleLabel(ln.role)) + "</span>" +
+               "<span class='ttext'>" + termTextHtml(ln.text) + "</span>";
+    if (ln.ts) html += "<span class='tts'>" + esc(fmtShort(ln.ts)) + "</span>";
+    div.innerHTML = html;
+    return div;
   }
 
   /* ---- optimistic local echo -------------------------------------------
@@ -1545,6 +1674,9 @@
         mutedSids = {};
         var ms = (d.flags && d.flags.muted_sids) || [];
         for (var i = 0; i < ms.length; i++) mutedSids[ms[i]] = true;
+        if (d.flags && typeof d.flags.transcript_mirror !== "undefined") {
+          setMirrorState(!!d.flags.transcript_mirror, true);  /* keeps Terminal panes live-synced, 403-free */
+        }
         var shown = roomOverride || displayRoom || "?";
         $("imTitle").textContent = "Room: " + shown + (roomPaused ? "  [PAUSED — Away]" : "") + " — Instant Message";
         document.title = "agent-comms — " + shown;
@@ -1713,7 +1845,14 @@
         "<span class='m-file'><u>F</u>ile</span><span><u>E</u>dit</span><span><u>I</u>nsert</span><span>P<u>e</u>ople</span>" +
         "<span class='mright wl'>" + esc(name) + "'s Warning Level: " + Math.min(100, (warnSent[sid] || 0) * 10) + "%</span>" +
       "</div>" +
+      "<div class='imtoggle'>" +
+        "<div class='seg seg-comms active' title='Coordination bus: this agent&#39;s says, touches, warnings, steers and your DMs'>" +
+          "<svg viewBox='0 0 18 16'><path d='M2 2h14v9H8l-4 4v-4H2z' fill='#fffbe0' stroke='#404040'/><path d='M5 5h8M5 7.5h6' stroke='#a00000' stroke-width='1.2'/></svg>Comms</div>" +
+        "<div class='seg seg-term' title='Mirror this agent&#39;s live Claude Code terminal conversation'>" +
+          "<svg viewBox='0 0 18 16'><rect x='1.5' y='2' width='15' height='11' rx='1' fill='#0a0a0a' stroke='#404040'/><path d='M4 6l2.5 2L4 10M8.5 10.5h4' stroke='#5fd7a0' stroke-width='1.2' fill='none' stroke-linecap='round'/></svg>Terminal</div>" +
+      "</div>" +
       "<div class='imfeed'></div>" +
+      "<div class='imterm' style='display:none'></div>" +
       "<div class='fmtbar'>" +
         "<div class='fbtn fontbtn' title='Text size'>A<small>&#9662;</small></div>" +
         "<div class='fbtn' title='Color'><span style='color:#a00000'>A</span></div>" +
@@ -1745,12 +1884,21 @@
     document.getElementById("desktop").appendChild(win);
 
     var feedEl = win.querySelector(".imfeed");
+    var termEl = win.querySelector(".imterm");
     var composer = win.querySelector(".composer");
     var wlEl = win.querySelector(".wl");
+    var segComms = win.querySelector(".seg-comms");
+    var segTerm = win.querySelector(".seg-term");
 
     var rec = {
       el: win,
       feedEl: feedEl,
+      termEl: termEl,
+      termMode: false,     // false = Comms (default), true = Terminal
+      termTimer: null,
+      termSince: 0,
+      termGated: false,    // showing the "enable in Setup" prompt
+      termPrimed: false,   // header line printed for the current live stream
       append: function (m) {
         var stick = nearBottom(feedEl);
         feedEl.appendChild(buildMsgEl(m));
@@ -1762,11 +1910,114 @@
       },
       focus: function () { raiseWin(win); },
       close: function () {
+        if (rec.termTimer) { clearTimeout(rec.termTimer); rec.termTimer = null; }
+        rec.termMode = false;
         if (win.parentNode) win.parentNode.removeChild(win);
         delete imWins[sid];
       }
     };
     imWins[sid] = rec;
+
+    /* ---- Terminal mirror: tail GET /api/transcript for this sid ---------- */
+    function termGate() {
+      if (rec.termGated) return;
+      rec.termGated = true;
+      rec.termPrimed = false;
+      termEl.innerHTML = "<div class='termnote'>Turn on &ldquo;Mirror agent terminal history&rdquo; " +
+        "in Setup to see this agent&rsquo;s conversation.</div>";
+    }
+    function termUngate() {
+      if (!rec.termGated) return;
+      rec.termGated = false;
+      rec.termSince = 0;
+      termEl.innerHTML = "";
+    }
+    function termPrime() {
+      if (rec.termPrimed) return;
+      rec.termPrimed = true;
+      var h = document.createElement("div");
+      h.className = "termhead";
+      h.textContent = "mirroring " + name + " — live Claude Code conversation (tool calls collapsed)";
+      termEl.appendChild(h);
+    }
+    function appendTermLines(lines) {
+      if (!lines || !lines.length) return;
+      termPrime();
+      var stick = nearBottom(termEl);
+      var frag = document.createDocumentFragment();
+      for (var i = 0; i < lines.length; i++) frag.appendChild(buildTermLine(lines[i]));
+      termEl.appendChild(frag);
+      while (termEl.childNodes.length > 600) termEl.removeChild(termEl.firstChild);
+      if (stick) pinBottom(termEl);
+    }
+    function clearTermTimer() {
+      if (rec.termTimer) { clearTimeout(rec.termTimer); rec.termTimer = null; }
+    }
+    function scheduleTerm() {
+      /* keep tailing only while the pane is live AND mirroring is open */
+      if (rec.termMode && !rec.termGated) rec.termTimer = setTimeout(termPoll, 1500);
+    }
+    function termPoll() {
+      if (!rec.termMode) return;
+      clearTermTimer();
+      fetch(apiUrl("/api/transcript", { sid: sid, since: rec.termSince }), { cache: "no-store" })
+        .then(function (r) {
+          if (r.status === 403) return { gated: true };            /* server gate closed */
+          if (!r.ok) return { retry: true };                       /* transient */
+          return r.json();
+        })
+        .then(function (d) {
+          if (d && d.gated) {
+            /* poll-confirmed OFF: gate THIS pane and stop tailing (no more 403s).
+               notify:false — we handle our own pane here; other open panes learn
+               from their own polls / the Setup toggle. */
+            setMirrorState(false, false);
+            termGate();
+            return;
+          }
+          if (d && d.retry) { scheduleTerm(); return; }
+          setMirrorState(true, false);
+          termUngate();
+          if (d.rotated) { termEl.innerHTML = ""; rec.termPrimed = false; rec.termSince = 0; }
+          rec.termSince = (typeof d.next === "number") ? d.next : rec.termSince;
+          appendTermLines(d.lines || []);
+          scheduleTerm();
+        })
+        .catch(function () { scheduleTerm(); });
+    }
+    /* React to a deliberate Setup toggle (or probe) while this pane is open. */
+    rec.onMirrorChange = function (on) {
+      if (!rec.termMode) return;                 /* Comms view applies it on switch */
+      clearTermTimer();
+      if (on) {
+        rec.termGated = false; rec.termSince = 0; rec.termPrimed = false;
+        termEl.innerHTML = "";
+        termPoll();
+      } else {
+        termGate();                              /* proactive — no needless 403 */
+      }
+    };
+    function setImView(terminal) {
+      rec.termMode = !!terminal;
+      segComms.className = "seg seg-comms" + (terminal ? "" : " active");
+      segTerm.className = "seg seg-term" + (terminal ? " active" : "");
+      feedEl.style.display = terminal ? "none" : "block";
+      termEl.style.display = terminal ? "block" : "none";
+      clearTermTimer();
+      if (!terminal) return;
+      rec.termSince = 0; rec.termGated = false; rec.termPrimed = false;
+      termEl.innerHTML = "";
+      /* Known-OFF: show the prompt without a doomed 403 fetch. On/unknown: poll
+         (the server still enforces the gate — this only avoids needless noise). */
+      /* Gate unless mirroring is KNOWN-on. null (unknown, e.g. before the first
+         room poll) gates too, so we never poll the 403 endpoint speculatively;
+         the room poll flips it on and onMirrorChange kicks the live poll. */
+      if (mirrorEnabled === true) termPoll();
+      else termGate();
+    }
+    rec.setImView = setImView;
+    segComms.addEventListener("click", function () { setImView(false); });
+    segTerm.addEventListener("click", function () { setImView(true); });
 
     /* backfill from retained history */
     var opening = document.createElement("div");
@@ -1953,9 +2204,12 @@
   function showSetup() {
     var w = $("setupWin");
     applyVolumeUI();
+    probeMirror();               /* reflect the real server flag on open */
+    if (mirrorEnabled !== null) $("setupMirror").checked = mirrorEnabled;
     w.style.display = "flex";
     raiseWin(w);
   }
+  $("setupMirror").onchange = function () { toggleMirror(this.checked); };
   $("setupBtn").onclick = showSetup;
   $("setupClose").onclick = function () { $("setupWin").style.display = "none"; };
   $("setupOk").onclick = function () { $("setupWin").style.display = "none"; };

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# agent-comms test harness — runs the 27 SPEC scenarios (13 v1 + 8 v2 + 6 v3)
-# against bin/comms.sh.
+# agent-comms test harness — runs the 32 SPEC scenarios (13 v1 + 8 v2 + 6 v3
+# + 5 v4) against bin/comms.sh.
 #
 #   bash test/harness.sh              run every scenario
 #   bash test/harness.sh <name>       run one scenario
@@ -36,7 +36,7 @@ SCENARIO_DIR="$HARNESS_DIR/scenarios"
 RUNNER="$HARNESS_DIR/lib/runner.py"
 ORIG_HOME="${HOME:-}"
 
-SCENARIOS="overlap-warn no-overlap-silence dm-delivery broadcast-say-no-files cursor-advance-idempotent mute-pause-semantics rotation-cursor-reset dead-session-gc subagent-burst-dedup torn-line-tolerance non-git-noop worktree-same-room hot-path-load steer-delivered-at-stop steer-delivered-on-prompt steer-once-only steer-producer-guard stop-status-dedup stop-hook-active-guard post-endpoint-auth notify-optional deploy-announce deploy-fast-reject concurrent-deploy-warn deploy-end-clears deploy-warn-dedup deploy-target-extraction"
+SCENARIOS="overlap-warn no-overlap-silence dm-delivery broadcast-say-no-files cursor-advance-idempotent mute-pause-semantics rotation-cursor-reset dead-session-gc subagent-burst-dedup torn-line-tolerance non-git-noop worktree-same-room hot-path-load steer-delivered-at-stop steer-delivered-on-prompt steer-once-only steer-producer-guard stop-status-dedup stop-hook-active-guard post-endpoint-auth notify-optional deploy-announce deploy-fast-reject concurrent-deploy-warn deploy-end-clears deploy-warn-dedup deploy-target-extraction transcript-gated transcript-parse transcript-tail transcript-sid-resolve transcript-missing"
 
 PASSED=0
 FAILED=0

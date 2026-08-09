@@ -408,6 +408,60 @@ start so a later same-target deploy does NOT warn), `deploy-warn-dedup` (repeat
 within 5 min silent), `deploy-target-extraction` (git push / gh pr merge --base /
 terraform -var-file each yield the documented target). Existing scenarios stay green.
 
+---
+
+# v4 — Agent transcript mirror (IM window)
+
+Tapping a buddy can mirror that agent's actual Claude Code terminal conversation
+(user prompts + assistant replies) live, so the operator can see what an agent is
+doing — from the phone — and steer with context. The room feed is unchanged
+(coordination bus only); this lives entirely in the per-buddy IM window.
+
+**Opt-in, server-enforced.** Mirroring widens what the tailnet-exposed viewer
+discloses (full transcripts, incl. anything quoted in them), so it is OFF by
+default and gated by a state-dir flag — NOT merely hidden in the UI:
+- Flag file: `$COMMS_STATE_DIR/transcript-mirror.enabled` (empty file).
+- `POST /api/transcript-mirror {on: bool}` (operator-authenticated, same auth
+  rule as other writes) creates/removes the flag. The Setup toggle drives it.
+- `GET /api/transcript` returns **403** whenever the flag is absent — the gate
+  is enforced at the server, so a stale client cannot pull transcripts.
+
+**Transcript location.** Claude Code writes each session to
+`<projects>/<slug>/<sid>.jsonl`, where `<projects>` = `AC_PROJECTS_DIR`
+(default `~/.claude/projects`, overridable for tests) and `<slug>` is the
+session's cwd with every non-`[A-Za-z0-9]` char replaced by `-` (e.g.
+`/Users/NDP/temp/knowfirst` → `-Users-NDP-temp-knowfirst`). Resolve the sid's cwd
+from the live roster / registry. Same-machine only (a transcript on another host
+is unreadable — degrade to an empty/"not available" state, never crash).
+
+**Endpoint.** `GET /api/transcript?sid=<sid>&since=<byteoffset>`:
+- Validate sid (charset) and resolve its transcript path; missing file → 200 with
+  empty `lines` (graceful), not 404.
+- Initial load (`since` absent/0): read a bounded tail (last ~256 KB) so a 20 MB
+  file never loads whole; subsequent polls read from `since`.
+- Parse JSONL tolerantly (`fromjson`-style skip of bad lines). Keep `type` of
+  `user` and `assistant`; drop meta types. Render CLEAN: user text; assistant
+  text blocks; tool calls collapsed to a compact `⚙ <tool>` marker (not raw
+  args/results). Cap each message's text (~2000 chars). Return
+  `{next:<offset>, lines:[{role, text, ts?}], rotated?:bool}`.
+
+**IM window.** A segmented header toggle **[ Comms | Terminal ]**. *Comms*
+(default) is the existing bus-scoped view (says/touches/warnings/steers + your
+DMs). *Terminal* shows the mirrored transcript, tailing every 1–2 s, with the
+operator's own DMs/steers to that agent still visible/sendable. When mirroring is
+disabled, the Terminal tab shows a one-line "enable in Setup" prompt (and Setup
+has the opt-in checkbox, wired to the POST). Assistant vs user turns are styled
+distinctly; the pane reads like the CLI flow, not raw JSON.
+
+## v4 test scenarios (append to the suite)
+
+`transcript-gated` (no flag → GET /api/transcript 403; POST mirror on → 200),
+`transcript-parse` (a fabricated `<projects>/<slug>/<sid>.jsonl` with user +
+assistant + tool_use turns → clean user/assistant text in order, tool calls
+collapsed, meta dropped), `transcript-tail` (append turns → `since` returns only
+the new ones), `transcript-sid-resolve` (sid→slug/path from the roster cwd, via
+`AC_PROJECTS_DIR`), `transcript-missing` (sid with no file → 200 empty, no crash).
+
 ## Test harness (`test/`)
 
 `harness.sh` runs all scenarios (`bash test/harness.sh`) or one (`bash test/harness.sh <name>`);
