@@ -205,9 +205,14 @@ verb() {
 
 # elapsed_ms <budget-ms> <command...> — run and assert wall time under budget.
 # HARNESS_TIMING=1 prints each measurement (headroom visibility on slow runs).
+# HARNESS_TIMING_SLACK=<n> multiplies the budget for variable/shared runners
+# (e.g. CI sets 4): the wall-time assertion still catches a real regression
+# (a 500ms hot path fails even at 4x) without flaking on a loaded machine.
 elapsed_ms() {
-  local max="$1"
+  local max="$1" slack="${HARNESS_TIMING_SLACK:-1}"
   shift
+  case "$slack" in *[!0-9]*|'') slack=1 ;; esac
+  max=$((max * slack))
   "$@"
   case "${HOOK_MS:-x}" in
     *[!0-9]*|'') fail "no wall-time measurement recorded for: $*" ;;

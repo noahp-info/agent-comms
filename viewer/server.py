@@ -399,6 +399,8 @@ def transcript(sid, since):
         return resp
     lines = []
     pos = 0
+    parsed_any = False        # at least one JSON line parsed
+    kept_any = False          # at least one user/assistant turn extracted
     while True:
         nl = buf.find(b"\n", pos)
         if nl == -1:
@@ -409,11 +411,19 @@ def transcript(sid, since):
             o = json.loads(raw)
         except Exception:
             continue  # tolerant: skip bad/torn lines
+        parsed_any = True
         clean = _clean_message(o)
         if clean is not None:
+            kept_any = True
             lines.append(clean)
     resp["next"] = start + pos
     resp["lines"] = lines
+    # Format-drift signal: the file had complete JSON lines but none looked like
+    # a user/assistant turn -> the host agent's transcript schema likely changed.
+    # Tell the client so it can say so instead of showing a blank pane. Only on
+    # the initial load (since 0) and only when we genuinely read content.
+    if since == 0 and pos > 0 and parsed_any and not kept_any:
+        resp["format_unrecognized"] = True
     return resp
 
 

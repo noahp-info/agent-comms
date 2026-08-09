@@ -1,0 +1,51 @@
+name: CI
+
+# agent-comms is macOS-first (BSD userland, bash 3.2). The harness runs on a
+# macOS runner under /bin/bash (3.2) so the suite is exercised the way it ships.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  harness:
+    name: test harness (macOS, bash 3.2)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tool versions
+        run: |
+          /bin/bash --version | head -1
+          jq --version || { echo "installing jq"; brew install jq; }
+          python3 --version
+
+      - name: Run the scenario suite
+        # TIMING_SLACK loosens only the wall-time budgets (shared CI runners are
+        # load-variable); every behavioral assertion runs strict. A real hot-path
+        # regression (hundreds of ms) still fails even at 4x.
+        env:
+          HARNESS_TIMING: "1"
+          HARNESS_TIMING_SLACK: "4"
+        run: /bin/bash test/harness.sh
+
+      - name: Honesty check — a do-nothing engine must fail every scenario
+        run: |
+          stub="$(mktemp)"; printf '#!/usr/bin/env bash\nexit 0\n' > "$stub"; chmod +x "$stub"
+          if HARNESS_COMMS_BIN="$stub" /bin/bash test/harness.sh >/tmp/stub.out 2>&1; then
+            echo "FAIL: suite passed against a no-op engine — scenarios are not real"; cat /tmp/stub.out; exit 1
+          fi
+          echo "OK: stub engine fails the suite as expected"
+
+  syntax:
+    name: shell syntax (bash -n)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: bash -n on all shell sources
+        run: |
+          rc=0
+          while IFS= read -r f; do
+            bash -n "$f" || { echo "syntax error: $f"; rc=1; }
+          done < <(find bin install test viewer -name '*.sh' 2>/dev/null)
+          exit $rc

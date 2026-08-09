@@ -2318,6 +2318,14 @@ v_doctor() {
       ok=$(jq -r '.pid // empty' "$COMMS_SESSIONS_DIR"/*.json 2>/dev/null | wc -l | tr -d ' ')
     fi
     echo "sessions dir: $COMMS_SESSIONS_DIR ($total entries, $ok parse OK)"
+    # Format-drift signal: files present but none parse => the host agent likely
+    # changed its session-registry schema. Degrade loudly, not silently.
+    if [ "$total" -gt 0 ] && [ "$ok" -eq 0 ]; then
+      echo "  !! WARNING: $total registry file(s) present but none parsed. The host"
+      echo "     agent's session format may have changed — the roster will be empty"
+      echo "     and presence/liveness features are degraded. See docs/porting or"
+      echo "     open an issue with a sample $COMMS_SESSIONS_DIR/*.json."
+    fi
   else
     echo "sessions dir: $COMMS_SESSIONS_DIR (missing — no roster)"
   fi

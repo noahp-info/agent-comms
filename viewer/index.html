@@ -1899,6 +1899,7 @@
       termSince: 0,
       termGated: false,    // showing the "enable in Setup" prompt
       termPrimed: false,   // header line printed for the current live stream
+      termFmtWarned: false,// showing the "transcript format unrecognized" note
       append: function (m) {
         var stick = nearBottom(feedEl);
         feedEl.appendChild(buildMsgEl(m));
@@ -1978,8 +1979,26 @@
           if (d && d.retry) { scheduleTerm(); return; }
           setMirrorState(true, false);
           termUngate();
-          if (d.rotated) { termEl.innerHTML = ""; rec.termPrimed = false; rec.termSince = 0; }
+          if (d.rotated) { termEl.innerHTML = ""; rec.termPrimed = false; rec.termSince = 0; rec.termFmtWarned = false; }
           rec.termSince = (typeof d.next === "number") ? d.next : rec.termSince;
+          /* Format-drift: file had content but no recognizable turns — say so once
+             (the host agent may have changed its transcript format) instead of a
+             blank pane. Cleared as soon as real turns start arriving. */
+          if (d.format_unrecognized && (!d.lines || !d.lines.length)) {
+            if (!rec.termFmtWarned) {
+              rec.termFmtWarned = true;
+              termEl.innerHTML = ""; rec.termPrimed = false;
+              var w = document.createElement("div");
+              w.className = "termnote";
+              w.textContent = "Couldn't read this agent's transcript — the host agent may have changed its transcript format. Run `comms.sh doctor` for details.";
+              termEl.appendChild(w);
+            }
+            scheduleTerm();
+            return;
+          }
+          if (d.lines && d.lines.length && rec.termFmtWarned) {
+            rec.termFmtWarned = false; termEl.innerHTML = ""; rec.termPrimed = false;
+          }
           appendTermLines(d.lines || []);
           scheduleTerm();
         })
