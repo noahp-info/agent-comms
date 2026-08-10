@@ -293,7 +293,8 @@ where this section explicitly amends it.
 
 ## Remote approval — request / approve / grant (DRAFT, not implemented)
 
-> **Status: agreed specification, implementation in progress.** Decisions A1–A4 below are settled.
+> **Status: implemented** (engine + server). Viewer UI is still pending — approvals
+> are issued via `POST /api/approve` until it lands.
 
 ### The problem this solves
 
@@ -546,7 +547,10 @@ state change; local-only install unchanged) · `resident-console-key`
 detached server) · `steer-echo-out-of-band` (a delivered steer is echoed via
 ntfy; a steer appended STRAIGHT to the inbox — bypassing the verb entirely — is
 still echoed; a flood collapses to one warning; no notify.json → no push) ·
-`post-endpoint-auth` (loopback write OK; simulated fronted request
+`approval-gate` (off by default; ungated commands pass; gated + no viewer fails
+closed; a gated command is denied and files a request; an UNAUTHENTICATED caller
+cannot approve; the operator's approval allows exactly that command; the grant is
+single use; a grant never transfers to a different command) · `post-endpoint-auth` (loopback write OK; simulated fronted request
 without matching identity header → 403; with match → OK) · `notify-optional`
 (no notify.json → no curl attempted; with it → fire-and-forget, hook still <
 budget). Existing 13 scenarios must stay green.

@@ -61,6 +61,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -541,6 +542,69 @@ def clear_viewer_token():
         pass
 
 
+# --------------------------------------------------------------- approvals ---
+#
+# Grants live HERE, in this process's memory, and nowhere else. Never a file: a
+# same-user-readable file would be forgeable, which is the failure mode the whole
+# approval design exists to avoid. A restart drops every grant, which is correct
+# — an approval should not outlive the console that issued it.
+_GRANTS = {}            # target_hash -> {"req_id":…, "expires_ms":…, "sid":…}
+_GRANTS_LOCK = threading.Lock()
+
+
+def grant_record(target_hash, req_id, sid, ttl_ms):
+    with _GRANTS_LOCK:
+        _GRANTS[target_hash] = {
+            "req_id": req_id,
+            "sid": sid,
+            "expires_ms": int(time.time() * 1000) + int(ttl_ms),
+        }
+
+
+def grant_take(target_hash):
+    """Single use: a grant is removed the moment it is honored, so a replay of
+    the same command needs a fresh approval. Expired grants are dropped."""
+    now = int(time.time() * 1000)
+    with _GRANTS_LOCK:
+        g = _GRANTS.get(target_hash)
+        if not g:
+            return None
+        del _GRANTS[target_hash]
+        if g["expires_ms"] < now:
+            return None
+        return g
+
+
+def approvals_dir(key):
+    return os.path.join(room_dir(key), "approvals")
+
+
+def pending_requests(key):
+    """Requests are agent-written, so treat every field as untrusted input; the
+    only thing that matters is that a grant binds to target_hash."""
+    out, now = [], int(time.time() * 1000)
+    d = approvals_dir(key)
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return out
+    for n in sorted(names):
+        if not n.startswith("req-") or not n.endswith(".json"):
+            continue
+        r = read_json_file(os.path.join(d, n))
+        if not isinstance(r, dict):
+            continue
+        try:
+            if int(r.get("expires_ms") or 0) < now:
+                continue
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(r.get("target_hash"), str):
+            continue
+        out.append(r)
+    return out
+
+
 def operator_names_overlay():
     """Temp copy of the names file plus the operator identity line, so
     comms.sh resolves session "operator" to "operator (viewer)" without the
@@ -724,6 +788,20 @@ class Handler(BaseHTTPRequestHandler):
                 return
             q = urllib.parse.parse_qs(url.query)
             key = q.get("room", [ROOM])[0]
+            if url.path == "/api/approval":
+                # The enforcement hook's grant check. Authenticated with the
+                # VIEWER TOKEN, not the console key: the hook is a local process
+                # and cannot hold a browser secret. Sound because this endpoint
+                # can only BURN a grant, never create one — the worst a caller
+                # who reaches it achieves is denying the operator. Creating a
+                # grant is POST /api/approve and needs full auth.
+                tok = self.headers.get("X-AC-Viewer-Token") or ""
+                if not (_VIEWER_TOKEN and secrets.compare_digest(tok, _VIEWER_TOKEN)):
+                    self._forbid()
+                    return
+                h = q.get("hash", [""])[0]
+                self._json({"granted": bool(h) and grant_take(h) is not None})
+                return
             if url.path in ("/", "/index.html"):
                 # The shell is static and carries no room data, so it loads
                 # without the console key -- otherwise a keyless tab could never
@@ -768,6 +846,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(transcript(sid, since))
             elif url.path == "/api/rooms":
                 self._json(list_rooms())
+            elif url.path == "/api/approvals":
+                self._json({"requests": pending_requests(key)})
             elif url.path == "/api/export":
                 if not valid_room(key):
                     self._json({"ok": False, "error": "unknown room"}, code=404)
@@ -831,6 +911,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/mute": self._post_mute,
                 "/api/pause": self._post_pause,
                 "/api/transcript-mirror": self._post_transcript_mirror,
+                "/api/approve": self._post_approve,
             }.get(url.path)
             if route is None:
                 self._send(404, "text/plain; charset=utf-8", b"not found")
@@ -893,6 +974,36 @@ class Handler(BaseHTTPRequestHandler):
             return
         rc, out, err = run_comms(["dm", to, text], key)
         self._finish(rc, out, err)
+
+    def _post_approve(self, req):
+        """Record a grant for one pending request. This is the ONLY way authority
+        is created, and it requires full auth (console key or matching tailnet
+        identity) — which is why the loopback fail-open had to be closed first:
+        an agent that could POST here unauthenticated would approve itself."""
+        rid = req.get("req_id")
+        if not isinstance(rid, str) or not rid.strip():
+            return self._bad('"req_id" is required')
+        key = self._target_room(req)
+        if key is None:
+            return
+        match = None
+        for r in pending_requests(key):
+            if r.get("req_id") == rid:
+                match = r
+                break
+        if match is None:
+            return self._json({"ok": False, "error": "no such pending request"}, code=404)
+        ttl = max(0, int(match.get("expires_ms") or 0) - int(time.time() * 1000))
+        grant_record(match["target_hash"], rid, match.get("session_id") or "", ttl)
+        # SPEC A3: wake the session so a phone approval does not wait for someone
+        # at the keyboard. Best effort — nudge is off by default and refuses a
+        # target that is not idle.
+        nudged = False
+        sid = match.get("session_id") or ""
+        if sid:
+            rc, _out, _err = run_comms(["nudge", "--as-viewer", viewer_token(), sid], key)
+            nudged = (rc == 0)
+        self._json({"ok": True, "req_id": rid, "nudged": nudged})
 
     def _post_steer(self, req):
         text = req.get("text")
