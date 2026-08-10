@@ -2724,11 +2724,15 @@ v_nudge() {
   if do_nudge "$RESOLVED_SID"; then
     nudge_audit "$RESOLVED_SID" "sent"
     echo "nudged $RESOLVED_NAME (${RESOLVED_SID:0:8}) — typed '$NUDGE_PAYLOAD' at its prompt."
-  else
-    nudge_audit "$RESOLVED_SID" "aborted: $NUDGE_REASON"
-    echo "comms: not nudged — $NUDGE_REASON" >&2
+    exit 0
   fi
-  exit 0
+  nudge_audit "$RESOLVED_SID" "aborted: $NUDGE_REASON"
+  echo "comms: not nudged — $NUDGE_REASON" >&2
+  # Non-zero on a refusal so callers can tell the difference. The viewer reports
+  # `nudged` from this exit status when approving a request, and "we woke the
+  # session" must never be claimed for a nudge that was gated, rate-limited or
+  # aborted mid-write.
+  exit 1
 }
 
 v_status_msg() {

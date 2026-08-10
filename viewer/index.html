@@ -222,11 +222,30 @@
     margin-right:1px; position:relative; top:1px; color:#404040;
   }
   .tab.active { padding:4px 14px 3px; font-weight:bold; color:#000; z-index:2; }
-  #buddyTree, #roomPane {
+  #buddyTree, #roomPane, #apprPane {
     flex:1; overflow-y:scroll; overflow-x:hidden; /* scroll (not auto): the beveled gutter is part of the chrome, always visible */
     margin:0 1px; padding:3px 2px;
   }
-  #roomPane { display:none; }
+  #roomPane, #apprPane { display:none; }
+  /* A pending approval authorizes ONE exact command, so the command itself is
+     what the operator must actually read: it gets the emphasis, wraps instead of
+     truncating, and is never rendered as HTML. */
+  .apprrow { border:1px solid #808080; background:#fffbe0; margin:3px 1px; padding:4px 5px; }
+  .apprcmd {
+    font-family:"Courier New",monospace; font-size:11px; color:#a00000;
+    word-break:break-all; white-space:pre-wrap; margin:2px 0 4px;
+  }
+  .apprmeta { color:#404040; font-size:10px; margin-bottom:3px; }
+  .apprbtn {
+    border:1px solid #404040; background:#d4d0c8; padding:2px 10px; cursor:pointer;
+    box-shadow: inset -1px -1px #808080, inset 1px 1px #fff;
+  }
+  .apprbtn:active { box-shadow: inset 1px 1px #808080, inset -1px -1px #fff; }
+  .apprnote { color:#404040; padding:6px 4px; }
+  .tab .pip {
+    display:inline-block; min-width:13px; margin-left:5px; padding:0 3px;
+    background:#a00000; color:#fff; font-size:9px; border-radius:6px; text-align:center;
+  }
   .bgroup { font-weight:bold; padding:2px 2px 1px; white-space:nowrap; }
   .bgroup .arrow { display:inline-block; width:10px; }
   .buddy { padding:1px 2px 1px 16px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
@@ -605,9 +624,11 @@
     </div>
     <div class="tabs">
       <div class="tab active" id="tabOnline">Online</div>
+      <div class="tab" id="tabAppr">Approvals<span class="pip" id="apprPip" style="display:none">0</span></div>
       <div class="tab" id="tabSetup">List Setup</div>
     </div>
     <div class="field" id="buddyTree"><!-- filled by JS --></div>
+    <div class="field" id="apprPane"><!-- filled by JS --></div>
     <div class="field" id="roomPane"><!-- filled by JS --></div>
     <div id="buddyTools">
       <div class="toolbtn" id="tbIM" title="Instant Message (double-click a buddy works too)">
@@ -816,6 +837,7 @@
   var feed = document.getElementById("feed");
   var tree = document.getElementById("buddyTree");
   var roomPane = document.getElementById("roomPane");
+  var apprPane = document.getElementById("apprPane");
 
   function $(id) { return document.getElementById(id); }
 
@@ -1626,15 +1648,83 @@
   }
 
   function showTab(which) {
-    var setup = which === "setup";
-    $("tabOnline").className = "tab" + (setup ? "" : " active");
+    var setup = which === "setup", appr = which === "appr";
+    $("tabOnline").className = "tab" + (setup || appr ? "" : " active");
     $("tabSetup").className = "tab" + (setup ? " active" : "");
-    tree.style.display = setup ? "none" : "block";
+    $("tabAppr").className = "tab" + (appr ? " active" : "");
+    tree.style.display = (setup || appr) ? "none" : "block";
     roomPane.style.display = setup ? "block" : "none";
+    apprPane.style.display = appr ? "block" : "none";
     if (setup) pollRooms();
+    if (appr) pollApprovals();
   }
   $("tabOnline").onclick = function () { showTab("online"); };
   $("tabSetup").onclick = function () { showTab("setup"); };
+  $("tabAppr").onclick = function () { showTab("appr"); };
+
+  /* -------------------------------------------------------- approvals ---
+     A grant authorizes ONE exact command, so this pane exists to show the
+     operator that command verbatim before they commit. It deliberately does
+     not summarize or prettify: the string here is the string that will run.
+
+     Approving is a WRITE, so it carries the console key like every other write
+     — an unauthenticated caller cannot approve, which is what stops a session
+     from approving its own request. */
+  var apprPending = [];
+
+  function renderApprovals() {
+    var pip = $("apprPip");
+    if (apprPending.length) {
+      pip.textContent = String(apprPending.length);
+      pip.style.display = "inline-block";
+    } else {
+      pip.style.display = "none";
+    }
+    if (!apprPending.length) {
+      apprPane.innerHTML = "<div class='apprnote'>No pending approvals.</div>";
+      return;
+    }
+    var html = "", i, r, who, age;
+    for (i = 0; i < apprPending.length; i++) {
+      r = apprPending[i];
+      who = nameBySid[r.session_id] || ("sid:" + String(r.session_id || "").slice(0, 8));
+      age = Math.max(0, Math.round((Number(r.expires_ms || 0) - Date.now()) / 60000));
+      html += "<div class='apprrow'>"
+        + "<div class='apprmeta'>" + esc(who) + " &#183; expires in " + age + "m</div>"
+        + "<div class='apprcmd'>" + esc(r.action || "") + "</div>"
+        + "<span class='apprbtn' data-req='" + esc(r.req_id || "") + "'>Approve</span>"
+        + "</div>";
+    }
+    apprPane.innerHTML = html;
+  }
+
+  function pollApprovals() {
+    return fetch(apiUrl("/api/approvals"), { cache: "no-store" })
+      .then(function (r) { return r.ok ? r.json() : { requests: [] }; })
+      .then(function (d) {
+        apprPending = (d && d.requests) || [];
+        renderApprovals();
+      })
+      .catch(function () { /* viewer may be mid-restart; next poll retries */ });
+  }
+
+  apprPane.addEventListener("click", function (e) {
+    var el = e.target;
+    if (!el || !el.classList || !el.classList.contains("apprbtn")) return;
+    var rid = el.getAttribute("data-req");
+    if (!rid) return;
+    el.textContent = "Approving…";
+    apiPost("/api/approve", { req_id: rid })
+      .then(function (res) {
+        // A grant is single use and bound to this command; the row is gone
+        // either way, so refresh rather than mutating in place.
+        pollApprovals();
+        if (res && res.nudged === false) {
+          sysLine("approved " + rid + " — session not woken (nudge is off, or it is not idle)");
+        }
+      })
+      .catch(function (err) { writeFail(err, "approve"); pollApprovals(); });
+  });
 
   /* ---------------------------------------------------------- polling --- */
   var POLL_BASE = 1200, POLL_MAX = 15000;
@@ -2465,10 +2555,13 @@
   /* ---------------------------------------------------------- boot ------ */
   $("tickerPort").textContent = location.port || "80";
   $("tickerDelta").innerHTML = "&#9650;0.0" + (1 + Math.floor(Math.random() * 8));
-  pollRoom(); pollRoster(); tickClock();
+  pollRoom(); pollRoster(); pollApprovals(); tickClock();
   pollLoop();
   setInterval(pollRoster, 2000);
   setInterval(pollRoom, 8000);
+  /* Polled even while the tab is hidden: a gated session stays blocked until
+     the operator acts, so the pip badge is the only thing that will say so. */
+  setInterval(pollApprovals, 4000);
   setInterval(tickClock, 15000);
   setTimeout(function () { pinBottom(feed); }, 300);
 })();
