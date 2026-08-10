@@ -23,14 +23,29 @@ doesn't have to reverse-engineer the trust model.
   the server authorizes a fronted request only when that header equals the
   configured `allowed_login`. **You are trusting Tailscale** to set that header
   and to prevent unauthenticated tailnet access.
-- **Loopback with no identity header is always authorized** — fronting configured
-  or not. Rationale: any local process already has direct `comms.sh` access, so
-  loopback grants no new privilege, and locking out your own desktop browser when
-  remote is enabled would be a false control. **Consequence:** any process that
-  can reach `127.0.0.1:<port>` on your machine can read the feed and post as the
-  operator. On a single-user workstation that is your own code; on a shared/multi-
-  user host it is not — do not run the viewer on a host where you don't trust
-  every local user.
+- **`Tailscale-Funnel-Request` is refused outright**, whatever else the request
+  carries. Funnel is public internet and anonymous; `remote.sh` only ever uses
+  `serve`, and the server fails closed if anything else fronts it.
+- **Loopback with no identity header depends on whether fronting is configured.**
+  Without `viewer-config.json`, loopback really is the whole perimeter and such a
+  request is authorized — any local process already has direct `comms.sh` access,
+  so this grants no new privilege. With fronting configured, the same request
+  must present the **console key**; without it, it gets the static page and no
+  data.
+  **Why the split:** header *absence* is not evidence of locality. Every
+  `tailscale serve` request also arrives from `127.0.0.1`, since the proxy
+  connects to loopback. Trusting absence made auth fail **open** under any front
+  that does not inject identity headers.
+  **Consequence that remains:** on a local-only install, any process that can
+  reach `127.0.0.1:<port>` can read the feed and post as the operator. On a
+  single-user workstation that is your own code; on a shared/multi-user host it
+  is not — do not run the viewer where you don't trust every local user.
+- **The console key** is minted per viewer launch, held only in the server's
+  memory, and given to the browser once in the URL fragment (`#k=…`), which the
+  page moves into `sessionStorage` and strips from the address bar. Fragments are
+  never sent to a server and `sessionStorage` is not on disk, so a local process
+  cannot read it. It is deliberately never written to a file — a same-user
+  readable file would prove nothing.
 
 ## The two edges worth thinking hardest about
 
@@ -60,13 +75,27 @@ succeeded outright: the old check refused only when `CLAUDE_SESSION_ID` was
 exactly where it was needed. Typing `--as-viewer` was likewise enough to claim
 console authority.
 
-It is **not** authentication against a determined same-user process, and nothing
-here can be. A process that deliberately detaches (`setsid`, `nohup`) breaks the
-ancestry chain and reads as an operator shell; any same-user process can read the
-token file (mode 600) or append a line directly to `steer/<sid>.jsonl`, which the
-delivery path renders with operator authority. Per **Same-user processes** above,
-everything running as you is inside the trust boundary. The guard raises the cost
-from *one word* to *deliberate, auditable effort* — treat it as that, not more.
+It is **not** authentication against a same-user process, and nothing here can
+be. Concretely, all of these still work:
+
+```sh
+COMMS_SESSIONS_DIR=/tmp/empty comms.sh steer --room "forged operator note"
+rm ~/.claude/sessions/<ancestor-pid>.json   # then steer normally
+setsid comms.sh steer ...                   # detaches the ancestry chain
+printf '%s\n' '<steer json>' >> steer/<sid>.jsonl   # skips the engine entirely
+```
+
+The guard reads its own evidence from paths and files the caller controls, so a
+caller can always present whatever the check wants. **An earlier version of this
+document said the guard raised the cost to "deliberate, auditable effort". That
+overstated it — the first line above is a single environment variable.** What it
+actually does is close the *documented, reachable* path: `comms.sh steer …` from
+an agent's Bash tool, which used to succeed outright.
+
+Per **Same-user processes** above, everything running as you is inside the trust
+boundary. Treat the guard as removing an accident, not as authentication. The
+threat it meaningfully addresses is a **prompt-injected agent following the
+obvious path**, not a process deliberately hunting for a bypass.
 
 The banner is a *soft* control. If you run agents on untrusted input in a shared
 room, treat the channel as you would any other untrusted text reaching a model.
