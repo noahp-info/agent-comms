@@ -78,15 +78,20 @@ else
 fi
 
 MERGED="$WORK/settings.merged.json"
-# Per-HOOK idempotency (not per-event): append only the incoming matcher-groups
-# whose command is not already present in that event. A coarse per-event check
-# would skip an entire event once ANY agent-comms hook existed there, so a later
-# version's NEW hook in an already-touched event (e.g. hook-bash-pre landing in
-# PreToolUse next to v2's hook-warn) would never install.
+# Per-COMMAND idempotency. A per-event check would skip an entire event once ANY
+# agent-comms hook existed there, so a later version's new hook would never
+# install. A per-GROUP check has the opposite bug, and it shipped: a group
+# holding one new command alongside one already-installed command was appended
+# whole, re-registering the existing command so it ran TWICE on every matching
+# tool call. Filter incoming groups down to the commands genuinely absent, then
+# drop any group left empty.
 jq --argjson h "$HOOKS_OBJ" '
   reduce ($h | keys_unsorted[]) as $ev (.;
     ( [ (.hooks[$ev]? // [])[] | (.hooks? // [])[] | .command? // empty ] ) as $have
-    | ( $h[$ev] | map( select( ( [ (.hooks? // [])[] | .command? // empty ] - $have ) | length > 0 ) ) ) as $new
+    | ( $h[$ev]
+        | map( .hooks = ( (.hooks? // [])
+                          | map( select( ((.command? // "") as $c | $have | index($c)) | not ) ) ) )
+        | map( select( ((.hooks? // []) | length) > 0 ) ) ) as $new
     | .hooks = ((.hooks // {}) + { ($ev): ((.hooks[$ev]? // []) + $new) }))
 ' "$CURRENT" > "$MERGED" || die "jq merge failed"
 jq empty "$MERGED" 2>/dev/null || die "internal: merged settings.json failed validation; aborting with no changes"
