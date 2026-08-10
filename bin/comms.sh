@@ -1937,21 +1937,88 @@ require_room() {
   return 0
 }
 
+# caller_sid — the session that actually invoked us, PROVEN rather than claimed.
+#
+# Walks the process ancestry looking for a pid that Claude Code has registered
+# in $COMMS_SESSIONS_DIR/<pid>.json. That registry is written by Claude Code
+# itself, so a hit is evidence of provenance: a process cannot fake being the
+# child of a registered session without actually being one.
+#
+# This exists because CLAUDE_SESSION_ID is NOT trustworthy in either direction:
+# Claude Code's Bash tool does not export it (so its absence proves nothing),
+# and any process can set it to any value (so its presence proves nothing).
+#
+# Bounded to CALLER_MAX_DEPTH levels and used ONLY from user verbs — the hook
+# paths take their sid from the hook JSON payload and never call this.
+#
+# Known limit (SECURITY.md "Same-user processes"): a process that deliberately
+# detaches (setsid/nohup) breaks the ancestry chain and reads as an operator
+# shell. This raises the bar from "one word" to "deliberate, auditable effort";
+# it is not a cryptographic boundary, and no same-user boundary here is.
+CALLER_MAX_DEPTH=12
+caller_sid() {
+  local pid=$$ depth=0 f sid
+  while [ "$depth" -lt "$CALLER_MAX_DEPTH" ]; do
+    f="$COMMS_SESSIONS_DIR/$pid.json"
+    if [ -f "$f" ]; then
+      sid=$(jq -r '.sessionId // empty' "$f" 2>/dev/null) || sid=""
+      if [ -n "$sid" ]; then
+        printf '%s\n' "$sid"
+        return 0
+      fi
+    fi
+    pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ') || return 1
+    case "$pid" in ''|0|1|*[!0-9]*) return 1 ;; esac
+    depth=$((depth + 1))
+  done
+  return 1
+}
+
+# my_sid — proven ancestry FIRST, claimed env var only as a fallback, and no
+# guess at all. The old fallback picked the most-recently-updated live session
+# in the room and called it "me", which silently misattributed every verb an
+# agent ran through the Bash tool (where CLAUDE_SESSION_ID is unset) to whatever
+# other session happened to be active. Failing closed is the correct behavior:
+# posting as the wrong session is worse than not posting.
 my_sid() {
+  local s
+  if s=$(caller_sid) && [ -n "$s" ]; then
+    printf '%s\n' "$s"
+    return 0
+  fi
   if [ -n "${CLAUDE_SESSION_ID:-}" ]; then
     printf '%s\n' "$CLAUDE_SESSION_ID"
     return 0
   fi
-  local pick
-  pick=$(live_roster | sort -t "$TAB" -k6,6 -r | head -n 1 | cut -f1)
-  [ -n "$pick" ] || return 1
-  printf '%s\n' "$pick"
+  return 1
 }
 
 require_sid() {
   SID=$(my_sid) && [ -n "$SID" ] && return 0
-  echo "comms: cannot determine this session's id — set CLAUDE_SESSION_ID, or run from a directory with a live registered session" >&2
+  echo "comms: cannot determine this session's id — run this from inside a Claude Code session, or set CLAUDE_SESSION_ID explicitly" >&2
   exit 1
+}
+
+# viewer_token_ok <candidate> — does the caller hold the running viewer's token?
+#
+# The viewer server writes a fresh random token to $VIEWER_TOKEN_FILE (mode 600)
+# at startup and removes it on exit, then presents it as `--as-viewer <token>`.
+# This replaces a bare `--as-viewer` flag, which asserted viewer authority by
+# merely being typed.
+#
+# Honest scope: the file is mode 600 but same-user processes can read it, so
+# this is not a boundary against a determined local attacker — nothing here is
+# (SECURITY.md "Same-user processes"). What it does buy: viewer authority is no
+# longer claimable by any caller that knows the flag name, and it becomes false
+# the moment no viewer is running.
+VIEWER_TOKEN_FILE="$COMMS_STATE_DIR/viewer-token"
+viewer_token_ok() { # $1 candidate token
+  local want=""
+  [ -n "${1:-}" ] || return 1
+  [ -f "$VIEWER_TOKEN_FILE" ] || return 1
+  IFS= read -r want < "$VIEWER_TOKEN_FILE" 2>/dev/null || true
+  [ -n "$want" ] || return 1
+  [ "$1" = "$want" ]
 }
 
 unread_count() { # $1 sid -> count of others' messages past this sid's cursor
@@ -2167,14 +2234,40 @@ v_dm() {
 # sessions must never produce steers: when CLAUDE_SESSION_ID is present in
 # the environment (the marker of an agent session) the verb refuses. The
 # /comms skill does not expose this verb.
+# steer is the ONE channel that speaks with operator authority to every agent
+# in the room, so its producer guard is the security control that matters most.
+#
+# It used to be `[ -n "${CLAUDE_SESSION_ID:-}" ]` — refuse when that variable is
+# set. That guard was INERT exactly where it was needed: Claude Code's Bash tool
+# does not export CLAUDE_SESSION_ID, so an agent running `comms.sh steer ...`
+# hit an unset variable and sailed straight through. `--as-viewer` was likewise
+# a bare argv string any caller could type.
+#
+# Now: refuse when EITHER signal says "agent" — caller_sid resolves (PROVEN: we
+# are inside a registered Claude session) OR CLAUDE_SESSION_ID is set (CLAIMED).
+# Neither is authoritative alone, which is exactly why both must be absent: the
+# proven check catches the Bash tool, where the variable is missing; the claimed
+# check keeps out callers that announce themselves. Viewer authority requires
+# the running viewer's token. See caller_sid for the honest limits.
+agent_caller() {
+  caller_sid >/dev/null 2>&1 && return 0
+  [ -n "${CLAUDE_SESSION_ID:-}" ] && return 0
+  return 1
+}
+
 v_steer() {
   require_jq
   local as_viewer=0
   if [ "${1:-}" = "--as-viewer" ]; then
+    shift
+    if ! viewer_token_ok "${1:-}"; then
+      echo "comms: --as-viewer requires the running viewer's token — this flag is not a self-assertion" >&2
+      exit 1
+    fi
     as_viewer=1
     shift
   fi
-  if [ "$as_viewer" != 1 ] && [ -n "${CLAUDE_SESSION_ID:-}" ]; then
+  if [ "$as_viewer" != 1 ] && agent_caller; then
     echo "comms: steer is operator-only — it must be run from the human operator's own shell (or the authenticated viewer console), never from an agent session" >&2
     exit 1
   fi
@@ -2205,8 +2298,242 @@ v_steer() {
   fi
   if [ -n "$to" ]; then
     echo "steer queued for $RESOLVED_NAME (${to:0:8}) — delivered at that session's next stopping point or prompt."
+    # Auto-wake a TARGETED steer only. A steer means "I want this acted on", so
+    # store-and-forward to an idle session contradicts the operator's intent.
+    # The trigger lives here, in operator-side code, and NEVER in a hook: a hook
+    # that nudged off inbox contents would let anything that can append to
+    # steer/<sid>.jsonl type into a terminal. Reaching this line means we already
+    # passed the operator-only guard above.
+    if do_nudge "$to"; then
+      nudge_audit "$to" "sent (steer auto-wake)"
+      echo "  target was idle — nudged it to read now."
+    elif [ -f "$NUDGE_FLAG" ]; then
+      nudge_audit "$to" "aborted: $NUDGE_REASON"
+      echo "  (not nudged — $NUDGE_REASON)"
+    fi
   else
+    # Room-wide steers never auto-wake: one command typing into every idle
+    # terminal in the room is a blast radius no operator asked for.
     echo "room-wide steer queued — delivered to each session at its next stopping point or prompt."
+  fi
+  exit 0
+}
+
+# =============================================================================
+# nudge — wake an IDLE session so it reads what is already queued for it
+# =============================================================================
+#
+# The gap this closes: delivery is hook-driven, and both delivery points require
+# the target to be running a turn (UserPromptSubmit -> hook-inject, Stop ->
+# hook-stop). A session that already stopped has neither pending, so operator
+# messages can sit undelivered indefinitely. Nothing polls.
+#
+# What a nudge does: types a FIXED, read-only verb at the target's prompt and
+# presses Enter. That fires UserPromptSubmit, so hook-inject delivers everything
+# pending through the normal filtered path.
+#
+# Why the payload is a hard-coded constant and never the message text:
+#   1. The composer is an interpreter — `!` enters bash mode, `/` runs a command,
+#      newlines submit. Message text typed there becomes command execution.
+#   2. If the target exits between the status check and the write, the tty is a
+#      raw shell prompt. The payload must be inert in BOTH interpreters;
+#      `/comms log` at a bash prompt is a harmless "no such file".
+#   3. Typed text arrives as role:"user" — it IS the operator to the model. It
+#      never passes INJECT_FILTER_JQ, so it would grant every message operator
+#      authority. Delivery must stay on the filtered path; the nudge only makes
+#      the session ASK for it.
+# The absence of a configuration knob for the payload is the guarantee.
+NUDGE_FLAG="$COMMS_STATE_DIR/nudge-enabled"   # off by default; operator opt-in
+NUDGE_PAYLOAD='/comms log'                    # FIXED. never message-derived.
+NUDGE_RATE_MS=180000                          # 3m minimum between nudges/target
+
+NUDGE_PID=""; NUDGE_STATUS=""; NUDGE_NAME=""; NUDGE_REASON=""
+
+nudge_lookup() { # $1 sid -> NUDGE_PID/NUDGE_STATUS/NUDGE_NAME; 1 when not live
+  NUDGE_PID=""; NUDGE_STATUS=""; NUDGE_NAME=""
+  local row
+  row=$(live_roster | SQ="$1" awk -F '\t' '$1 == ENVIRON["SQ"] { print; exit }') || row=""
+  [ -n "$row" ] || return 1
+  NUDGE_PID=$(printf '%s\n' "$row" | cut -f2)
+  NUDGE_NAME=$(printf '%s\n' "$row" | cut -f3)
+  NUDGE_STATUS=$(printf '%s\n' "$row" | cut -f4)
+  return 0
+}
+
+# Claude Code's own status enum is busy|shell|idle|waiting. Only `idle` is a
+# safe target: `waiting` means a MODAL IS OPEN (permission prompt, sandbox
+# request, elicitation) and Enter would answer it; `busy` needs no nudge because
+# its Stop will fire; `shell` may have no controlling tty at all.
+nudge_tty() { # $1 pid -> /dev/ttysNNN on stdout, 1 when there is none
+  # Shimmable alongside the write ops: CI runners have no controlling tty, so a
+  # real `ps` lookup would abort every nudge scenario for the wrong reason.
+  if [ -n "${COMMS_NUDGE_BACKEND:-}" ]; then
+    "$COMMS_NUDGE_BACKEND" tty "$1" "" 2>/dev/null
+    return $?
+  fi
+  local t
+  t=$(ps -o tty= -p "$1" 2>/dev/null | tr -d ' ') || return 1
+  case "$t" in
+    ttys[0-9]*) printf '/dev/%s\n' "$t" ;;
+    *) return 1 ;;
+  esac
+}
+
+# All terminal contact funnels through here, so the gating logic above can be
+# tested without a terminal: point COMMS_NUDGE_BACKEND at an executable taking
+# <op> <tty> <payload>, where op is probe|type|enter and probe prints
+# "count=<n> focused=<yes|no>". Built-in backend is iTerm2 via osascript.
+nudge_run() { # $1 op  $2 tty
+  if [ -n "${COMMS_NUDGE_BACKEND:-}" ]; then
+    "$COMMS_NUDGE_BACKEND" "$1" "$2" "$NUDGE_PAYLOAD" 2>/dev/null
+    return $?
+  fi
+  command -v osascript >/dev/null 2>&1 || return 1
+  local tty="$2"
+  case "$1" in
+    probe)
+      osascript 2>/dev/null <<AS
+if application "iTerm2" is not running then return "count=0 focused=no"
+tell application "iTerm2"
+set n to 0
+set foc to "no"
+set curtty to ""
+try
+set curtty to tty of current session of current window
+end try
+repeat with w in windows
+repeat with t in tabs of w
+repeat with s in sessions of t
+if (tty of s) is "$tty" then
+set n to n + 1
+if curtty is "$tty" then set foc to "yes"
+end if
+end repeat
+end repeat
+end repeat
+return "count=" & n & " focused=" & foc
+end tell
+AS
+      ;;
+    type)
+      osascript 2>/dev/null <<AS
+tell application "iTerm2"
+repeat with w in windows
+repeat with t in tabs of w
+repeat with s in sessions of t
+if (tty of s) is "$tty" then tell s to write text "$NUDGE_PAYLOAD" newline NO
+end repeat
+end repeat
+end repeat
+end tell
+AS
+      ;;
+    enter)
+      osascript 2>/dev/null <<AS
+tell application "iTerm2"
+repeat with w in windows
+repeat with t in tabs of w
+repeat with s in sessions of t
+if (tty of s) is "$tty" then tell s to write text "" newline YES
+end repeat
+end repeat
+end repeat
+end tell
+AS
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+nudge_audit() { # $1 sid  $2 outcome — every attempt is recorded, sent or not
+  append_msg status "operator" "$PWD" '[]' "" "nudge $(session_name "$1"): $2"
+}
+
+# do_nudge <sid> -> 0 when Enter was sent, 1 otherwise with NUDGE_REASON set.
+# Ordering is contractual; every gate is a refuse-by-default.
+do_nudge() {
+  NUDGE_REASON=""
+  if [ ! -f "$NUDGE_FLAG" ]; then
+    NUDGE_REASON="nudge is disabled — enable with: touch $NUDGE_FLAG"
+    return 1
+  fi
+  nudge_lookup "$1" || { NUDGE_REASON="not a live session in this room"; return 1; }
+  if [ "$NUDGE_STATUS" != "idle" ]; then
+    NUDGE_REASON="status is '$NUDGE_STATUS', not idle (only idle is safe to type into)"
+    return 1
+  fi
+  local rl="$RD/nudged-$1" last=0
+  if [ -f "$rl" ]; then
+    # the stamp is written with printf '%s' (no trailing newline), so `read`
+    # returns non-zero having still populated $last — `|| true`, never `|| last=0`
+    IFS= read -r last < "$rl" 2>/dev/null || true
+  fi
+  case "$last" in ''|*[!0-9]*) last=0 ;; esac
+  if [ "$last" -gt 0 ] && [ $((NOW_MS - last)) -lt "$NUDGE_RATE_MS" ]; then
+    NUDGE_REASON="rate limited (one nudge per target per $((NUDGE_RATE_MS / 60000))m)"
+    return 1
+  fi
+  kill -0 "$NUDGE_PID" 2>/dev/null || { NUDGE_REASON="pid $NUDGE_PID is gone"; return 1; }
+  local tty probe
+  tty=$(nudge_tty "$NUDGE_PID") || { NUDGE_REASON="no controlling tty"; return 1; }
+  probe=$(nudge_run probe "$tty") || { NUDGE_REASON="terminal automation unavailable"; return 1; }
+  # Exact unique match only. Never fall back to "the front window" — that types
+  # into whatever the human happens to be looking at.
+  case "$probe" in
+    *focused=yes*)
+      NUDGE_REASON="that terminal has keyboard focus — you may be typing in it"
+      return 1 ;;
+    "count=1 "*) : ;;
+    "count=0 "*) NUDGE_REASON="no terminal session matches $tty"; return 1 ;;
+    *) NUDGE_REASON="ambiguous terminal match for $tty ($probe)"; return 1 ;;
+  esac
+  nudge_run type "$tty" || { NUDGE_REASON="could not write to $tty"; return 1; }
+  # TOCTOU guard. Enter is the dangerous keystroke: a session that flipped to
+  # `waiting` between the check and now has a permission dialog on screen, and
+  # Enter would answer it. Re-verify, and abandon the typed text rather than
+  # commit it — worst case the operator finds an unsubmitted "/comms log".
+  nudge_lookup "$1" || { NUDGE_REASON="target vanished mid-write (no Enter sent)"; return 1; }
+  if [ "$NUDGE_STATUS" != "idle" ]; then
+    NUDGE_REASON="target became '$NUDGE_STATUS' mid-write (no Enter sent)"
+    return 1
+  fi
+  kill -0 "$NUDGE_PID" 2>/dev/null || { NUDGE_REASON="target exited mid-write (no Enter sent)"; return 1; }
+  nudge_run enter "$tty" || { NUDGE_REASON="could not send Enter to $tty"; return 1; }
+  printf '%s' "$NOW_MS" > "$rl" 2>/dev/null
+  return 0
+}
+
+# nudge types into another session's terminal, so it carries the SAME
+# operator-only guard as steer — and for the same reason.
+v_nudge() {
+  require_jq
+  local as_viewer=0
+  if [ "${1:-}" = "--as-viewer" ]; then
+    shift
+    if ! viewer_token_ok "${1:-}"; then
+      echo "comms: --as-viewer requires the running viewer's token — this flag is not a self-assertion" >&2
+      exit 1
+    fi
+    as_viewer=1
+    shift
+  fi
+  if [ "$as_viewer" != 1 ] && agent_caller; then
+    echo "comms: nudge is operator-only — it types into another session's terminal, so it must come from the human operator's own shell (or the authenticated viewer console), never from an agent session" >&2
+    exit 1
+  fi
+  require_room
+  local target=${1:-}
+  if [ -z "$target" ]; then
+    echo "usage: comms.sh nudge <target>   (operator only; wakes an IDLE session so it reads what is already queued)" >&2
+    exit 1
+  fi
+  resolve_target "$target"
+  if do_nudge "$RESOLVED_SID"; then
+    nudge_audit "$RESOLVED_SID" "sent"
+    echo "nudged $RESOLVED_NAME (${RESOLVED_SID:0:8}) — typed '$NUDGE_PAYLOAD' at its prompt."
+  else
+    nudge_audit "$RESOLVED_SID" "aborted: $NUDGE_REASON"
+    echo "comms: not nudged — $NUDGE_REASON" >&2
   fi
   exit 0
 }
@@ -2406,6 +2733,10 @@ user verbs:
   say <text> [--files a,b]   broadcast to the room
   dm <target> <text>         direct message (target = session name or sid prefix)
   status-msg <text>          post a status line
+  nudge <target>             OPERATOR ONLY: wake an IDLE session so it reads
+                             what is already queued for it (types a fixed
+                             read-only verb at its prompt). Off unless
+                             $COMMS_STATE_DIR/nudge-enabled exists.
   mute | unmute              suppress / restore incoming messages for this session
   pause | resume [--room]    stealth-pause this session (or the whole room)
   watch [--resident]         open the live viewer (--resident: keep the server
@@ -2465,6 +2796,7 @@ main() {
     dm)          v_dm "$@" ;;
     status-msg)  v_status_msg "$@" ;;
     steer)       v_steer "$@" ;;
+    nudge)       v_nudge "$@" ;;
     mute)        v_mute "$@" ;;
     unmute)      v_unmute "$@" ;;
     pause)       v_pause "$@" ;;

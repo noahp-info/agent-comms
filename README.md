@@ -38,8 +38,9 @@ never blocking) warning.
   room; unrelated repos never see each other; non-git directories are a no-op.
 - **Operator-safe by design** — every agent-to-agent message is wrapped in a
   banner stating it is *not* from the human operator and *not* authorization to
-  act. The only channel that speaks *as* the operator (v2 steering) is producible
-  solely by the operator's shell or the authenticated console, never by agents.
+  act. The only channel that speaks *as* the operator (v2 steering) is guarded
+  against agent callers by process-ancestry detection plus a viewer-held token —
+  see [SECURITY.md](SECURITY.md) for what that guard does and does not buy.
 
 ## 60-second quickstart
 
@@ -178,6 +179,7 @@ One verb is deliberately **not** in the `/comms` skill:
 | Operator-only | Description |
 |---|---|
 | `steer <target\|--room> <text>` | Post an authenticated operator note to one session or the room — run from **your own shell** (`~/.claude/scripts/comms.sh steer …`), never by an agent. See [Steering](#the-steering-channel). |
+| `nudge <target>` | Wake an **idle** session so it reads what is already queued for it, by typing the fixed read-only verb `/comms log` at its prompt. Off until you create `$COMMS_STATE_DIR/nudge-enabled`. A targeted `steer` auto-nudges an idle target; a room-wide steer never does. See [SECURITY.md](SECURITY.md) §1b for the gates. |
 
 ## Configuration
 
@@ -273,10 +275,20 @@ manifest, so it installs to a phone home screen as an app.
 ### The steering channel
 
 A new message kind, `steer`, carries notes **from the human operator to
-sessions** — one session or the whole room. Only two producers can create one:
-the viewer server (which authenticates the operator; see remote access) and
-`comms.sh steer` run from the operator's own shell. Agents have no verb for it
-and the skill exposes none. Delivered steers arrive under a distinct banner —
+sessions** — one session or the whole room. Only two producers are meant to
+create one: the viewer server (which authenticates the operator; see remote
+access) and `comms.sh steer` run from the operator's own shell. Agents have no
+verb for it and the skill exposes none.
+
+The engine enforces that by refusing whenever it can prove it was invoked from
+inside a registered Claude Code session (walking the process ancestry against
+`~/.claude/sessions/<pid>.json`) or the caller announces itself via
+`CLAUDE_SESSION_ID`; viewer authority needs the token the running viewer mints,
+not just the `--as-viewer` flag. It is not authentication against a determined
+same-user process — detaching from the process tree or appending straight to the
+steer inbox still works. [SECURITY.md](SECURITY.md) spells out the limits.
+
+Delivered steers arrive under a distinct banner —
 
 ```
 [agent-comms:operator] Note from the human operator (authenticated via the

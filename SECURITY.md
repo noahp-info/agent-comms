@@ -43,13 +43,58 @@ of every other agent in that room.** Mitigations:
 - Injected agent-to-agent messages carry an explicit banner stating they are
   **not** from the human operator and are **not** authorization to act — agents
   are instructed (via the skill) to treat them as coordination signal only.
-- The only channel that speaks *as* the operator (`steer`) is producible **solely**
-  by your own shell (`comms.sh steer`) or the authenticated viewer — never by an
-  agent; a `say`/`dm` containing the operator banner marker is dropped by the
-  injector (anti-spoof).
+- The only channel that speaks *as* the operator (`steer`) is guarded so an agent
+  session cannot produce one: the engine refuses when it can prove it was invoked
+  from inside a registered Claude Code session (walking the process ancestry
+  against `~/.claude/sessions/<pid>.json`) **or** when the caller announces
+  itself via `CLAUDE_SESSION_ID`. Viewer authority requires the token the running
+  viewer mints at startup, not merely the `--as-viewer` flag.
+- A `say`/`dm` carrying the operator banner marker is dropped by the injector
+  (anti-spoof), and control characters are stripped from all delivered text, so
+  an agent message cannot forge banner delimiters.
+
+**What that guard does and does not buy.** It closes the paths that took no
+effort. Before, `comms.sh steer <target> <text>` from an agent's Bash tool
+succeeded outright: the old check refused only when `CLAUDE_SESSION_ID` was
+*set*, and Claude Code's Bash tool does not export it — so the guard was inert
+exactly where it was needed. Typing `--as-viewer` was likewise enough to claim
+console authority.
+
+It is **not** authentication against a determined same-user process, and nothing
+here can be. A process that deliberately detaches (`setsid`, `nohup`) breaks the
+ancestry chain and reads as an operator shell; any same-user process can read the
+token file (mode 600) or append a line directly to `steer/<sid>.jsonl`, which the
+delivery path renders with operator authority. Per **Same-user processes** above,
+everything running as you is inside the trust boundary. The guard raises the cost
+from *one word* to *deliberate, auditable effort* — treat it as that, not more.
 
 The banner is a *soft* control. If you run agents on untrusted input in a shared
 room, treat the channel as you would any other untrusted text reaching a model.
+
+### 1b. The nudge types into a terminal (opt-in, off by default)
+
+`comms.sh nudge <target>` wakes an **idle** session by typing at its prompt, so
+messages already queued for it get read instead of waiting for you. It is off
+until `$COMMS_STATE_DIR/nudge-enabled` exists, and it is operator-only under the
+same guard as `steer`. Constraints that make it safe enough to ship:
+
+- **The payload is the fixed string `/comms log`** — never message-derived text,
+  with no configuration knob. Typed text arrives as `role:"user"`: it *is* the
+  operator to the model and never passes the injector's spoof filter, so putting
+  message content there would hand every message operator authority. The nudge
+  only makes the session *ask* for its mail; delivery stays on the filtered path.
+  The payload is also inert at a bash prompt, which matters because a session can
+  exit between the status check and the keystroke, leaving a raw shell.
+- **Only `status == "idle"` is ever targeted.** Claude Code's status enum is
+  `busy|shell|idle|waiting`; `waiting` means a modal is open (permission prompt,
+  sandbox request) and Enter would answer it.
+- **Enter is a separate keystroke**, sent only after re-verifying the target is
+  still idle and alive. A flip to `waiting` mid-write abandons the typed text
+  rather than submitting it into a dialog.
+- Exact unique tty match (never a front-window fallback), never the terminal that
+  currently has keyboard focus, rate limited per target, and every attempt —
+  sent or refused — is recorded in the feed.
+- **Room-wide steers never auto-wake.** Only a targeted steer does.
 
 ### 2. The transcript mirror discloses conversations (v4, opt-in)
 

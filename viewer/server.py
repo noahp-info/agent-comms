@@ -56,6 +56,7 @@ Auth rule (reads AND writes; the socket always binds loopback only):
 import json
 import os
 import re
+import secrets
 import signal
 import subprocess
 import sys
@@ -487,6 +488,45 @@ def list_rooms():
 
 # ------------------------------------------------------- operator writes ----
 
+VIEWER_TOKEN_PATH = os.path.join(STATE_DIR, "viewer-token")
+_VIEWER_TOKEN = None
+
+
+def mint_viewer_token():
+    """Write a fresh random token to $COMMS_STATE_DIR/viewer-token, mode 600.
+
+    comms.sh checks `--as-viewer <token>` against this file, so viewer authority
+    is held rather than merely asserted. Same-user processes can still read the
+    file -- see SECURITY.md "Same-user processes"; this closes the trivial
+    "just type the flag" path, not the same-user trust boundary."""
+    global _VIEWER_TOKEN
+    _VIEWER_TOKEN = secrets.token_hex(32)
+    os.makedirs(STATE_DIR, exist_ok=True)
+    fd = os.open(VIEWER_TOKEN_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(_VIEWER_TOKEN + "\n")
+    return _VIEWER_TOKEN
+
+
+def viewer_token():
+    return _VIEWER_TOKEN or ""
+
+
+def clear_viewer_token():
+    """Remove the token on shutdown so viewer authority does not outlive the
+    viewer. Only unlink our own token -- a newer server may have replaced it."""
+    try:
+        with open(VIEWER_TOKEN_PATH, encoding="utf-8") as f:
+            if f.read().strip() != (_VIEWER_TOKEN or ""):
+                return
+    except OSError:
+        return
+    try:
+        os.unlink(VIEWER_TOKEN_PATH)
+    except OSError:
+        pass
+
+
 def operator_names_overlay():
     """Temp copy of the names file plus the operator identity line, so
     comms.sh resolves session "operator" to "operator (viewer)" without the
@@ -818,8 +858,12 @@ class Handler(BaseHTTPRequestHandler):
         key = self._target_room(req)
         if key is None:
             return
-        # --as-viewer: this server IS the authenticated viewer producer
-        args = ["steer", "--as-viewer", to, text] if to else ["steer", "--as-viewer", "--room", text]
+        # --as-viewer <token>: this server IS the authenticated viewer producer,
+        # and proves it with the token it minted at startup. A bare flag would
+        # let any local caller assert the same authority just by typing it.
+        tok = viewer_token()
+        args = (["steer", "--as-viewer", tok, to, text] if to
+                else ["steer", "--as-viewer", tok, "--room", text])
         rc, out, err = run_comms(args, key)
         if rc != 0 and "unknown command" in (err or ""):
             # engine predates the v2 steer verb -- the server (an allowed
@@ -922,6 +966,7 @@ def main():
 
     server, port = bind()
     os.makedirs(room_dir(ROOM), exist_ok=True)
+    mint_viewer_token()
     viewer_json = os.path.join(room_dir(ROOM), "viewer.json")
     with open(viewer_json, "w", encoding="utf-8") as f:
         json.dump({"pid": os.getpid(), "port": port,
@@ -947,6 +992,7 @@ def main():
             server.server_close()
         except Exception:
             pass
+        clear_viewer_token()
         v = read_json_file(viewer_json)
         if v and v.get("pid") == os.getpid():
             try:
