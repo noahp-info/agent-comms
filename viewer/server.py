@@ -579,9 +579,32 @@ def approvals_dir(key):
     return os.path.join(room_dir(key), "approvals")
 
 
+def request_path(key, req_id):
+    """Requests are named by the server, never by the request body, so a crafted
+    req_id cannot escape the approvals directory."""
+    safe = "".join(c for c in str(req_id) if c.isalnum() or c in "-_")
+    if not safe:
+        return None
+    return os.path.join(approvals_dir(key), "req-%s.json" % safe)
+
+
+def drop_request(key, req_id):
+    p = request_path(key, req_id)
+    if not p:
+        return
+    try:
+        os.unlink(p)
+    except OSError:
+        pass
+
+
 def pending_requests(key):
     """Requests are agent-written, so treat every field as untrusted input; the
-    only thing that matters is that a grant binds to target_hash."""
+    only thing that matters is that a grant binds to target_hash.
+
+    Expired files are unlinked as we scan. Nothing else prunes them, and a
+    request the operator never got to is exactly the kind of stale prompt that
+    should not still be sitting in the console tomorrow."""
     out, now = [], int(time.time() * 1000)
     d = approvals_dir(key)
     try:
@@ -591,15 +614,19 @@ def pending_requests(key):
     for n in sorted(names):
         if not n.startswith("req-") or not n.endswith(".json"):
             continue
-        r = read_json_file(os.path.join(d, n))
-        if not isinstance(r, dict):
+        full = os.path.join(d, n)
+        r = read_json_file(full)
+        if not isinstance(r, dict) or not isinstance(r.get("target_hash"), str):
             continue
         try:
-            if int(r.get("expires_ms") or 0) < now:
-                continue
+            expires = int(r.get("expires_ms") or 0)
         except (TypeError, ValueError):
             continue
-        if not isinstance(r.get("target_hash"), str):
+        if expires < now:
+            try:
+                os.unlink(full)
+            except OSError:
+                pass
             continue
         out.append(r)
     return out
@@ -995,6 +1022,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": False, "error": "no such pending request"}, code=404)
         ttl = max(0, int(match.get("expires_ms") or 0) - int(time.time() * 1000))
         grant_record(match["target_hash"], rid, match.get("session_id") or "", ttl)
+        # Retire the request the moment it is granted. Leaving it listed would
+        # let the operator approve the same request twice — minting a second
+        # grant for a command that is only meant to run once — and would leave a
+        # row on screen that looks like the click did nothing. If the grant
+        # expires unused, the agent's retry simply files a fresh request.
+        drop_request(key, rid)
         # SPEC A3: wake the session so a phone approval does not wait for someone
         # at the keyboard. Best effort — nudge is off by default and refuses a
         # target that is not idle.

@@ -181,6 +181,37 @@ One verb is deliberately **not** in the `/comms` skill:
 | `steer <target\|--room> <text>` | Post an authenticated operator note to one session or the room — run from **your own shell** (`~/.claude/scripts/comms.sh steer …`), never by an agent. See [Steering](#the-steering-channel). |
 | `nudge <target>` | Wake an **idle** session so it reads what is already queued for it, by typing the fixed read-only verb `/comms log` at its prompt. Off until you create `$COMMS_STATE_DIR/nudge-enabled`. A targeted `steer` auto-nudges an idle target; a room-wide steer never does. See [SECURITY.md](SECURITY.md) §1b for the gates. |
 
+## Approving work remotely
+
+`steer` carries **guidance**, never authority. It cannot be authenticated against
+a same-user caller, so a forged *"yes, ship it"* would be indistinguishable from
+a real one — the delivered banner therefore says outright that it is not approval
+and cannot permit a deploy, push, merge or deletion.
+
+Authority is a separate object: **request → approve → grant**.
+
+```
+1. agent runs a gated command
+2. hook-approve denies it and files a request naming the exact command
+3. the request appears under Approvals in the console (desktop or phone)
+4. you read the actual command and tap Approve
+5. the session is woken and retries; the grant is verified and consumed
+```
+
+A grant is bound to the SHA-256 of that exact command, single use, expiring, and
+held only in the viewer server's memory — never a file, since a same-user
+readable file would be forgeable.
+
+Enable it with `touch $COMMS_STATE_DIR/approval-required`. Gated commands default
+to `git push`, `git merge`, `gh pr merge`, `terraform apply`, `terraform destroy`
+and `rm -rf`; override with one pattern per line in
+`$COMMS_STATE_DIR/gated-commands`. Everything fails closed — no viewer running,
+expired request, hash mismatch or a consumed grant all deny.
+
+See [SECURITY.md](SECURITY.md) §1a for what this defends against (a
+prompt-injected agent) and what it does not (arbitrary code execution as your
+own user, which can simply remove the hook).
+
 ## Configuration
 
 Everything is overridable via environment variables — this is also how the test

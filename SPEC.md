@@ -293,8 +293,7 @@ where this section explicitly amends it.
 
 ## Remote approval — request / approve / grant (DRAFT, not implemented)
 
-> **Status: implemented** (engine + server). Viewer UI is still pending — approvals
-> are issued via `POST /api/approve` until it lands.
+> **Status: implemented** — engine, server and console UI.
 
 ### The problem this solves
 
@@ -550,7 +549,12 @@ still echoed; a flood collapses to one warning; no notify.json → no push) ·
 `approval-gate` (off by default; ungated commands pass; gated + no viewer fails
 closed; a gated command is denied and files a request; an UNAUTHENTICATED caller
 cannot approve; the operator's approval allows exactly that command; the grant is
-single use; a grant never transfers to a different command) · `post-endpoint-auth` (loopback write OK; simulated fronted request
+single use; a grant never transfers to a different command; a granted request is retired) ·
+`approve-wakes-session` (approving an idle session wakes it with the fixed
+payload; with the nudge off, approving still succeeds and reports that nothing
+was woken) · `install-idempotent` (installing twice never registers a hook
+command twice, and a new hook still lands beside an existing one) ·
+`post-endpoint-auth` (loopback write OK; simulated fronted request
 without matching identity header → 403; with match → OK) · `notify-optional`
 (no notify.json → no curl attempted; with it → fire-and-forget, hook still <
 budget). Existing 13 scenarios must stay green.

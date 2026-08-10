@@ -70,6 +70,12 @@ scenario_run() {
     --data "{\"req_id\":\"$RID\",\"room\":\"$key\"}"
   assert_http_2xx "the authenticated console approves the request"
 
+  # A granted request must be RETIRED. Leaving it listed would let the operator
+  # approve it twice — minting a second grant for a command meant to run once —
+  # and would leave a row on screen that looks like the click did nothing.
+  http_request GET "/api/approvals?room=$key" --header "X-AC-Console-Key: $CK"
+  assert_not_contains "$HTTP_BODY" "$RID" "a granted request is removed from the pending list"
+
   hook_approve "$A" "$REPO" "$CMD"
   expect_ok "hook-approve after approval"
   assert_allowed "the approved command runs"
