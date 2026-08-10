@@ -1085,9 +1085,15 @@
       body: JSON.stringify(body || {})
     }).then(function (r) {
       if (!r.ok) {
-        var err = new Error("http " + r.status);
-        err.status = r.status;
-        throw err;
+        /* Carry the server's own message, not just the status code. A bare
+           "http 410" told the operator nothing; the body explains that a
+           request expired and what happens next. */
+        return r.json().catch(function () { return {}; }).then(function (j) {
+          var err = new Error((j && j.error) ? j.error : ("http " + r.status));
+          err.status = r.status;
+          err.expired = !!(j && j.expired);
+          throw err;
+        });
       }
       return r.json().catch(function () { return {}; });
     });
@@ -1759,7 +1765,15 @@
           sysLine("approved " + rid + " — session not woken (nudge is off, or it is not idle)");
         }
       })
-      .catch(function (err) { writeFail(err, "approve"); pollApprovals(); });
+      .catch(function (err) {
+        if (err && err.expired) {
+          sysLine("*** that approval expired — the agent will file a fresh " +
+                  "request the next time it tries the command ***");
+        } else {
+          writeFail(err, "approve");
+        }
+        pollApprovals();
+      });
   });
 
   /* ---------------------------------------------------------- polling --- */

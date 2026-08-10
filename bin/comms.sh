@@ -1994,7 +1994,12 @@ hookfn_bash_post() {
 # be in place BEFORE the agent has an execution primitive.
 APPROVAL_FLAG="$COMMS_STATE_DIR/approval-required"   # off unless this exists
 GATED_FILE="$COMMS_STATE_DIR/gated-commands"
-APPROVAL_TTL_MS=900000    # 15m request lifetime
+# 60m. 15m was far too short for a human in the loop: the operator reads the
+# request, walks to a phone, approves — and finds the request already pruned, so
+# the click 404s and the agent stays denied with no explanation. Observed live.
+# The window is not a security control (the grant is bound to one command hash,
+# single use, and dies with the viewer), so a generous TTL costs nothing.
+APPROVAL_TTL_MS=3600000   # 60m request lifetime
 
 # SPEC A1: a narrow explicit list, NOT the deploy detector. That detector is
 # tuned for announcing and errs toward matching, which is right for a warning
@@ -2103,12 +2108,33 @@ viewer_port() { # -> port of the LIVE viewer for this room, 1 when none
 # endpoint can only ever BURN a grant, never create one — the worst a caller who
 # reaches it can do is deny the operator, not authorize themselves. Creating a
 # grant is a write and needs full auth.
+# Sets GRANT_ERR when the viewer could not be *consulted*, as opposed to
+# answering "no grant". Those two were indistinguishable, which produced the
+# worst possible failure: the operator approves, sees success, and the agent
+# stays denied forever with no explanation anywhere. If we cannot ask, say so.
+GRANT_ERR=""
 grant_ok() { # $1 command hash
-  local port tok="" out
+  local port tok="" out f code
+  GRANT_ERR=""
   port=$(viewer_port) || return 1
-  [ -f "$VIEWER_TOKEN_FILE" ] && { IFS= read -r tok < "$VIEWER_TOKEN_FILE" 2>/dev/null || true; }
-  out=$(curl -fsS -m 3 -H "X-AC-Viewer-Token: $tok" \
-    "http://127.0.0.1:$port/api/approval?hash=$1" 2>/dev/null) || return 1
+  f=$(viewer_token_file)
+  [ -f "$f" ] && { IFS= read -r tok < "$f" 2>/dev/null || true; }
+  if [ -z "$tok" ]; then
+    GRANT_ERR="the viewer's token file is missing, so approvals cannot be verified"
+    return 1
+  fi
+  code=$(curl -s -o /tmp/.ac-grant.$$ -w '%{http_code}' -m 3 \
+    -H "X-AC-Viewer-Token: $tok" \
+    "http://127.0.0.1:$port/api/approval?hash=$1" 2>/dev/null) || code="000"
+  out=$(cat /tmp/.ac-grant.$$ 2>/dev/null) || out=""
+  rm -f /tmp/.ac-grant.$$ 2>/dev/null
+  case "$code" in
+    200) : ;;
+    403) GRANT_ERR="the viewer rejected this machine's token — it is stale (another viewer overwrote it, or this one restarted). Restart the viewer: comms.sh kill && comms.sh watch --resident"
+         return 1 ;;
+    *)   GRANT_ERR="could not reach the viewer to verify approvals (http $code)"
+         return 1 ;;
+  esac
   case "$out" in
     *'"granted":true'*|*'"granted": true'*) return 0 ;;
   esac
@@ -2150,6 +2176,12 @@ hookfn_approve() {
   fi
   if grant_ok "$h"; then
     exit 0                      # approved for exactly this command; consumed
+  fi
+  if [ -n "$GRANT_ERR" ]; then
+    # We could not ASK, which is not the same as "not approved". Say so, or the
+    # operator approves, sees success, and watches the agent stay denied.
+    approval_deny "cannot verify approvals — $GRANT_ERR"
+    exit 0
   fi
   if ! viewer_port >/dev/null 2>&1; then
     approval_deny "no agent-comms viewer is running, so the operator cannot approve anything. Start one with: comms.sh watch --resident"
@@ -2267,12 +2299,26 @@ require_sid() {
 # (SECURITY.md "Same-user processes"). What it does buy: viewer authority is no
 # longer claimable by any caller that knows the flag name, and it becomes false
 # the moment no viewer is running.
-VIEWER_TOKEN_FILE="$COMMS_STATE_DIR/viewer-token"
+# PER ROOM. A state-dir-global token meant two viewers for two different repos
+# clobbered each other: the second to start overwrote the file and the first then
+# rejected its OWN token forever, so every approval silently failed to verify —
+# the operator saw a successful Approve click and the agent stayed denied. Rooms
+# are per-repo and running several at once is normal usage.
+# The state-dir path is still read as a fallback so an already-running older
+# viewer keeps working until it is restarted.
+viewer_token_file() {
+  if [ -n "${RD:-}" ] && [ -f "$RD/viewer-token" ]; then
+    printf '%s\n' "$RD/viewer-token"
+  else
+    printf '%s\n' "$COMMS_STATE_DIR/viewer-token"
+  fi
+}
 viewer_token_ok() { # $1 candidate token
-  local want=""
+  local want="" f
   [ -n "${1:-}" ] || return 1
-  [ -f "$VIEWER_TOKEN_FILE" ] || return 1
-  IFS= read -r want < "$VIEWER_TOKEN_FILE" 2>/dev/null || true
+  f=$(viewer_token_file)
+  [ -f "$f" ] || return 1
+  IFS= read -r want < "$f" 2>/dev/null || true
   [ -n "$want" ] || return 1
   [ "$1" = "$want" ]
 }
@@ -2513,6 +2559,9 @@ agent_caller() {
 
 v_steer() {
   require_jq
+  # Room first: the viewer token now lives in the room dir, so it cannot be
+  # checked before the room is resolved.
+  require_room
   local as_viewer=0
   if [ "${1:-}" = "--as-viewer" ]; then
     shift
@@ -2527,7 +2576,6 @@ v_steer() {
     echo "comms: steer is operator-only — it must be run from the human operator's own shell (or the authenticated viewer console), never from an agent session" >&2
     exit 1
   fi
-  require_room
   local name="operator (shell)" to="" target="" text=""
   [ "$as_viewer" = 1 ] && name="operator (viewer)"
   if [ "${1:-}" = "--room" ]; then
@@ -2772,6 +2820,7 @@ do_nudge() {
 # operator-only guard as steer — and for the same reason.
 v_nudge() {
   require_jq
+  require_room          # see v_steer: the token is per-room
   local as_viewer=0
   if [ "${1:-}" = "--as-viewer" ]; then
     shift
@@ -2786,7 +2835,6 @@ v_nudge() {
     echo "comms: nudge is operator-only — it types into another session's terminal, so it must come from the human operator's own shell (or the authenticated viewer console), never from an agent session" >&2
     exit 1
   fi
-  require_room
   local target=${1:-}
   if [ -z "$target" ]; then
     echo "usage: comms.sh nudge <target>   (operator only; wakes an IDLE session so it reads what is already queued)" >&2

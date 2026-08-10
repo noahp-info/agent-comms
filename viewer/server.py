@@ -499,7 +499,13 @@ def list_rooms():
 
 # ------------------------------------------------------- operator writes ----
 
-VIEWER_TOKEN_PATH = os.path.join(STATE_DIR, "viewer-token")
+# PER ROOM, not per state dir. A state-dir-global path meant two viewers for
+# two different repos clobbered each other's token: the second to start
+# overwrote the file, and the first then rejected its OWN token forever — so
+# every approval silently failed to verify, with the operator seeing a
+# successful "Approve" click and the agent still denied. Rooms are per-repo and
+# running several at once is normal usage, not an edge case.
+VIEWER_TOKEN_PATH = os.path.join(room_dir(ROOM), "viewer-token")
 _VIEWER_TOKEN = None
 
 # Console key: minted per launch, kept ONLY in this process's memory and handed
@@ -526,7 +532,7 @@ def mint_viewer_token():
     "just type the flag" path, not the same-user trust boundary."""
     global _VIEWER_TOKEN
     _VIEWER_TOKEN = secrets.token_hex(32)
-    os.makedirs(STATE_DIR, exist_ok=True)
+    os.makedirs(room_dir(ROOM), exist_ok=True)
     fd = os.open(VIEWER_TOKEN_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(_VIEWER_TOKEN + "\n")
@@ -610,6 +616,29 @@ def drop_request(key, req_id):
         os.unlink(p)
     except OSError:
         pass
+
+
+def request_state(key, req_id):
+    """-> ("ok"|"expired"|"missing", record|None) for ONE request, WITHOUT the
+    pruning pending_requests does. Telling expired apart from missing is the
+    difference between a clear dead end and a confusing one."""
+    p = request_path(key, req_id)
+    if not p:
+        return ("missing", None)
+    r = read_json_file(p)
+    if not isinstance(r, dict) or not isinstance(r.get("target_hash"), str):
+        return ("missing", None)
+    try:
+        expires = int(r.get("expires_ms") or 0)
+    except (TypeError, ValueError):
+        return ("missing", None)
+    if expires < int(time.time() * 1000):
+        try:
+            os.unlink(p)
+        except OSError:
+            pass
+        return ("expired", r)
+    return ("ok", r)
 
 
 def pending_requests(key):
@@ -1049,12 +1078,19 @@ class Handler(BaseHTTPRequestHandler):
         key = self._target_room(req)
         if key is None:
             return
-        match = None
-        for r in pending_requests(key):
-            if r.get("req_id") == rid:
-                match = r
-                break
-        if match is None:
+        # Read the file directly rather than scanning pending_requests, which
+        # PRUNES expired entries — that made "expired" and "never existed"
+        # indistinguishable, so a lapsed approval returned a bare 404 and the
+        # operator could not tell a stale click from a broken gate. Observed
+        # live: an approval arrived 16 minutes after a 15-minute request and
+        # looked exactly like being denied again.
+        state, match = request_state(key, rid)
+        if state == "expired":
+            return self._json({"ok": False, "expired": True, "error":
+                               "that request expired — the agent will file a "
+                               "fresh one the next time it tries the command"},
+                              code=410)
+        if state != "ok":
             return self._json({"ok": False, "error": "no such pending request"}, code=404)
         ttl = max(0, int(match.get("expires_ms") or 0) - int(time.time() * 1000))
         grant_record(match["target_hash"], rid, match.get("session_id") or "", ttl)
