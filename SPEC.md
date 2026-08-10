@@ -216,6 +216,23 @@ where this section explicitly amends it.
   authenticates the operator — see Remote) and `comms.sh steer <target|--room>
   <text>` run from the operator's own shell. Agents must have no verb that
   emits `steer`; the skill must not expose one.
+- **Producer guard.** `steer` (and `nudge`) refuse when EITHER signal indicates
+  an agent caller: `caller_sid` resolves — the process ancestry reaches a pid
+  registered in `$COMMS_SESSIONS_DIR/<pid>.json`, which Claude Code writes, so a
+  hit is proof of provenance — OR `CLAUDE_SESSION_ID` is set. Both must be absent.
+  Testing only the env var is INSUFFICIENT and was a real hole: Claude Code's
+  Bash tool does not export it, so that check passed for every agent. Viewer
+  authority requires `--as-viewer <token>` matching `$COMMS_STATE_DIR/viewer-token`,
+  which the viewer mints (mode 600) at startup and removes at exit; a bare
+  `--as-viewer` flag must never be sufficient.
+- **Limits, stated in the contract** (SECURITY.md expands): this guard is not
+  authentication against same-user processes. Detaching from the process tree,
+  reading the token file, or appending directly to `steer/<sid>.jsonl` all still
+  work. It removes the zero-effort paths; it does not move the trust boundary.
+- **Caller identity generally.** `my_sid` resolves proven ancestry FIRST, falls
+  back to `CLAUDE_SESSION_ID`, and then FAILS. It must never guess — the former
+  fallback picked the most-recently-updated live session, silently attributing an
+  agent's verbs to a different session whenever the env var was absent.
 - **Steer banner** (distinct from the v1 banner — this one IS authoritative):
 
   ```
@@ -266,6 +283,41 @@ where this section explicitly amends it.
   warnings), if `$COMMS_STATE_DIR/notify.json` exists (`{"ntfy_topic": "..."}`),
   fire ONE best-effort single-line curl to `https://ntfy.sh/<topic>` in the
   background (never blocks, never fails the hook, silent without config).
+
+## Waking an idle session (nudge)
+
+Both delivery points require the target to be running a turn, so a session that
+already stopped receives nothing until a human types into it. `nudge` closes
+that gap by typing at the target's prompt, which fires `UserPromptSubmit` and
+lets `hook-inject` deliver everything pending through the normal filtered path.
+
+- **`comms.sh nudge <target>`** — operator-only, under the SAME producer guard
+  as `steer`. Off unless `$COMMS_STATE_DIR/nudge-enabled` exists.
+- **Payload is the constant `/comms log`.** Never message-derived, no override;
+  the absence of a knob is the guarantee. Rationale: typed text arrives as
+  `role:"user"` and bypasses `INJECT_FILTER_JQ` entirely, so message content
+  there would grant every message operator authority; the composer is an
+  interpreter (`!` shells out, `/` runs a command, newlines submit); and the
+  payload must stay inert at a bash prompt in case the target exits mid-write.
+- **Gates, all refuse-by-default, in order:** flag file present → target live in
+  this room → `status == "idle"` exactly (`waiting` means a MODAL IS OPEN and
+  Enter would answer it; `busy` will fire its own Stop; `shell` may have no tty)
+  → not rate limited (one per target per 3m) → pid alive → controlling tty
+  resolves → exactly ONE terminal session matches that tty → that terminal does
+  NOT have keyboard focus.
+- **Enter is a separate keystroke.** After the text is typed, re-verify the
+  target is still `idle` and alive; only then send Enter. A flip to `waiting`
+  mid-write must abandon the typed text, never submit it.
+- **Every attempt is audited** — a feed record naming the target and the outcome
+  (sent, or the refusal reason).
+- **A targeted `steer` auto-wakes an idle target; a room-wide steer never does.**
+  The trigger lives in operator-side code (`v_steer`, the `nudge` verb, the
+  viewer). **No hook may nudge**: a hook waking a session off inbox contents
+  would let anything that can append to `steer/<sid>.jsonl` type into a terminal.
+- **Terminal contact is isolated behind one backend** (iTerm2 via `osascript` by
+  default) overridable with `COMMS_NUDGE_BACKEND` taking `<op> <tty|pid>
+  <payload>` for ops `tty|probe|type|enter`, so the gating logic is testable
+  without a terminal — CI runners have no controlling tty.
 
 ## Viewer v2 — interactive console
 
@@ -341,7 +393,14 @@ stop or prompt) · `say-relevant-delivered-at-stop` (file-less say blocks a
 stop; a say carrying files the reader never touched does NOT — stop and prompt
 run the SAME filter) · `stop-drain-no-cascade` (the file-less awaiting-input
 status is structurally undeliverable, so stops never wake each other) ·
-`post-endpoint-auth` (loopback write OK; simulated fronted request
+`steer-guard-blocks-agent-caller` (an agent caller with CLAUDE_SESSION_ID UNSET
+is refused; bare and wrong-token `--as-viewer` are refused; the real token and
+the operator shell still work) · `my-sid-no-guess` (no provable identity → write
+verbs fail closed instead of posting as the most-recently-updated session; proven
+ancestry beats a contradictory CLAUDE_SESSION_ID) · `nudge-gates` (off without
+the flag; agent caller refused; `waiting`/`busy`/focused/ambiguous targets never
+typed into; payload is exactly `/comms log`; Enter is a separate op; rate
+limited; audited) · `post-endpoint-auth` (loopback write OK; simulated fronted request
 without matching identity header → 403; with match → OK) · `notify-optional`
 (no notify.json → no curl attempted; with it → fire-and-forget, hook still <
 budget). Existing 13 scenarios must stay green.
