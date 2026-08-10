@@ -293,7 +293,7 @@ where this section explicitly amends it.
 
 ## Remote approval — request / approve / grant (DRAFT, not implemented)
 
-> **Status: proposed contract, no code.** Open questions are marked **Q1–Q4**.
+> **Status: agreed specification, implementation in progress.** Decisions A1–A4 below are settled.
 
 ### The problem this solves
 
@@ -375,17 +375,35 @@ could have approved its own request. Reading grant state stays unauthenticated
 - Request expired, hash mismatch, or grant already consumed → **deny**.
 - Hook cannot reach the viewer → **deny**.
 
-### Open questions
+### Decisions
 
-- **Q1 — Gated set.** Reuse the existing deploy-command detection
-  (`hookfn_bash_pre`, `deploy-target-extraction`), or a narrower explicit list?
-- **Q2 — No viewer running.** Hard deny, or fall back to Claude Code's normal
-  interactive permission prompt when a human is plainly at the keyboard?
-- **Q3 — Auto-nudge on approve.** Should approving wake the session
-  automatically (requires `nudge-enabled`), or leave the retry to the operator?
-- **Q4 — Grant granularity.** Strictly per-request (safest), or an operator
-  option for "approve anything from this session for N minutes" (convenient,
-  materially weaker — a session-wide grant is replayable across commands)?
+- **Off by default.** The whole gate is inert unless
+  `$COMMS_STATE_DIR/approval-required` exists. It can block real work, so it is
+  opt-in exactly like `nudge-enabled`.
+- **A1 — Gated set: a narrow explicit list**, not the deploy detector. The
+  deploy detection in `hookfn_bash_pre` is tuned for *announcing* — it errs
+  toward matching so nobody misses a warning. A gate errs the other way: a false
+  match blocks real work and trains the operator to rubber-stamp. Default list,
+  overridable one pattern per line in `$COMMS_STATE_DIR/gated-commands`:
+  ```
+  git push
+  git merge
+  gh pr merge
+  terraform apply
+  terraform destroy
+  rm -rf
+  ```
+- **A2 — No viewer running → hard deny.** Falling back to the interactive prompt
+  would mean the gate silently disappears whenever the viewer is down, which is
+  precisely when an operator is least likely to notice. Fail closed; the flag
+  file is the escape hatch.
+- **A3 — Approving auto-nudges the session** when `nudge-enabled` is set. This is
+  what the nudge was built for: without it, a phone approval sits unused until a
+  human returns to the keyboard, which defeats remote approval.
+- **A4 — Strictly per-request grants.** No session-wide "approve everything for N
+  minutes" mode. A session-wide grant is replayable across commands, which throws
+  away property 1 (binding to `target_hash`) — the property that makes a leaked
+  grant useless. Convenience here buys back the exact hole being closed.
 
 ## Waking an idle session (nudge)
 
