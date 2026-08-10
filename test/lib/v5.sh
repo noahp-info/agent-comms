@@ -104,3 +104,24 @@ nudge_typed_payload() {
 
 enable_nudge()  { : > "$COMMS_STATE_DIR/nudge-enabled"; }
 disable_nudge() { rm -f "$COMMS_STATE_DIR/nudge-enabled" 2>/dev/null || true; }
+
+# --------------------------------------------- viewer fronting / console key
+
+# write_viewer_config <allowed-login> — marks tailnet fronting as configured,
+# which is what flips the server from "loopback is the whole perimeter" to
+# "loopback is ambiguous, prove you are the browser".
+write_viewer_config() {
+  jq -cn --arg l "$1" '{allowed_login: $l, port: 7787}' \
+    > "$COMMS_STATE_DIR/viewer-config.json"
+}
+
+clear_viewer_config() {
+  rm -f "$COMMS_STATE_DIR/viewer-config.json" 2>/dev/null || true
+}
+
+# console_key_from_log — the key is minted per launch and lives only in the
+# server's memory; the launch URL it prints is the one place a client can get it.
+console_key_from_log() {
+  sed -n 's|.*#k=\([A-Za-z0-9_-][A-Za-z0-9_-]*\).*|\1|p' \
+    "$SCEN_ROOT/server.log" 2>/dev/null | head -1
+}

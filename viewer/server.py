@@ -491,6 +491,18 @@ def list_rooms():
 VIEWER_TOKEN_PATH = os.path.join(STATE_DIR, "viewer-token")
 _VIEWER_TOKEN = None
 
+# Console key: minted per launch, kept ONLY in this process's memory and handed
+# to the browser once, in the URL fragment. Fragments are never sent to a server
+# and sessionStorage is not on disk, so no local process can read it -- which is
+# the entire point. It is what distinguishes "the operator's browser" from "any
+# process that can reach loopback", and it is deliberately NOT written to a file
+# (a file would be same-user readable and prove nothing).
+CONSOLE_KEY_HEADER = "X-AC-Console-Key"
+CONSOLE_KEY = secrets.token_urlsafe(32)
+# tailscale funnel = public internet, anonymous: it adds this header and does NOT
+# add user identity. Presence is an instant refusal.
+FUNNEL_HEADERS = ("Tailscale-Funnel-Request",)
+
 
 def mint_viewer_token():
     """Write a fresh random token to $COMMS_STATE_DIR/viewer-token, mode 600.
@@ -652,25 +664,49 @@ class Handler(BaseHTTPRequestHandler):
                 return cfg if isinstance(cfg, dict) else {}
         return None
 
-    def _authorized(self):
-        """SPEC v2 auth rule (amended), three rows:
-        1. no Tailscale identity header  -> authorized (config irrelevant)
-        2. Tailscale-User-Login present + fronting configured + header equals
-           allowed_login               -> authorized
-        3. Tailscale-User-Login present otherwise (mismatch, or no fronting
-           configured)                 -> 403, zero state change
+    def _console_key_ok(self):
+        got = self.headers.get(CONSOLE_KEY_HEADER) or ""
+        return bool(CONSOLE_KEY) and secrets.compare_digest(got, CONSOLE_KEY)
+
+    def _auth_state(self):
+        """-> "full" (reads + writes) | "shell" (static page only) | "deny".
+
+        The old rule treated the ABSENCE of a Tailscale identity header as proof
+        of locality. It is not: every `tailscale serve` request also arrives from
+        127.0.0.1, because the proxy connects to loopback. So the address check
+        separated nothing, and the only discriminator was header presence --
+        which meant any front that does NOT inject identity headers (funnel, or
+        a plain TCP serve) turned this into an unauthenticated public read/write
+        service. Auth failed OPEN exactly where it mattered.
+
+        Now, with no identity header:
+          * fronting NOT configured -> loopback really is the whole perimeter,
+            behavior unchanged (this is the common local-only case).
+          * fronting configured -> ambiguous, so require the console key, which
+            only the browser this server launched can present.
         """
-        login = self.headers.get("Tailscale-User-Login")
-        if login is None:
-            # Row 1. The socket binds 127.0.0.1 only, so every request is
-            # loopback; the address check is defense in depth (127/8 + ::1).
-            host = self.client_address[0]
-            return host == "::1" or host.startswith("127.")
+        host = self.client_address[0]
+        if not (host == "::1" or host.startswith("127.")):
+            return "deny"
+        # Funnel is public internet and anonymous. remote.sh only ever uses
+        # `serve`, but the server must fail CLOSED if anything else fronts it.
+        for h in FUNNEL_HEADERS:
+            if self.headers.get(h) is not None:
+                return "deny"
         cfg = self._viewer_config()
+        login = self.headers.get("Tailscale-User-Login")
+        if login is not None:
+            if cfg is None:
+                return "deny"          # identity header but no fronting configured
+            allowed = cfg.get("allowed_login") or ""
+            return "full" if (allowed and login == allowed) else "deny"
         if cfg is None:
-            return False  # row 3: identity header but no fronting configured
-        allowed = cfg.get("allowed_login") or ""
-        return bool(allowed) and login == allowed  # row 2 / row 3
+            return "full"              # local-only install: unchanged
+        if self._console_key_ok():
+            return "full"
+        # Serve the static shell so a keyless tab renders and can say so; it
+        # carries no room data.
+        return "shell"
 
     def _forbid(self):
         self._json({"ok": False, "error": "forbidden"}, code=403)
@@ -680,14 +716,20 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urllib.parse.urlsplit(self.path)
         try:
-            if not self._authorized():
+            st = self._auth_state()
+            if st == "deny":
                 self._forbid()
                 return
             q = urllib.parse.parse_qs(url.query)
             key = q.get("room", [ROOM])[0]
             if url.path in ("/", "/index.html"):
+                # The shell is static and carries no room data, so it loads
+                # without the console key -- otherwise a keyless tab could never
+                # bootstrap enough UI to explain itself.
                 with open(HTML_FILE, "rb") as f:
                     self._send(200, "text/html; charset=utf-8", f.read())
+            elif st != "full":
+                self._forbid()
             elif url.path == "/api/room":
                 if not valid_room(key):
                     self._json({"ok": False, "error": "unknown room"}, code=404)
@@ -765,7 +807,9 @@ class Handler(BaseHTTPRequestHandler):
         url = urllib.parse.urlsplit(self.path)
         try:
             body = self._read_body()  # drain first so keep-alive stays sane
-            if not self._authorized():
+            # Writes always need "full" -- the static-shell allowance is a GET
+            # concession for the page itself and must never reach a write.
+            if self._auth_state() != "full":
                 self._forbid()  # zero state change: nothing parsed, nothing run
                 return
             if body is None:
@@ -973,15 +1017,19 @@ def main():
                    "started_at_ms": int(time.time() * 1000)}, f)
 
     url = "http://localhost:%d" % port
-    print("[agent-comms] viewer for room %s -> %s  (ctrl-c to stop)" % (ROOM, url))
+    # The keyed URL is what a browser must open when tailnet fronting is
+    # configured; without fronting the key is not required and the bare URL is
+    # equivalent. Printed either way so a manually-opened tab has it available.
+    keyed = "%s/#k=%s" % (url, CONSOLE_KEY)
+    print("[agent-comms] viewer for room %s -> %s  (ctrl-c to stop)" % (ROOM, keyed))
     sys.stdout.flush()
 
     if not NO_OPEN:
         if sys.platform == "darwin":
-            subprocess.Popen(["open", url])
+            subprocess.Popen(["open", keyed])
         else:
             import webbrowser
-            webbrowser.open(url)
+            webbrowser.open(keyed)
 
     try:
         server.serve_forever()

@@ -329,17 +329,34 @@ server), `serve.sh` (launcher, same flags as v1), `remote.sh` (tailnet helper).
 `POST /api/steer {to?, text}` · `POST /api/mute {sid, on}` ·
 `POST /api/pause {sid?|room, on}`. All writes attribute to the operator
 identity. **Auth rule** (reads and writes alike; server binds loopback ONLY):
-1. A loopback request bearing **no** Tailscale identity headers is always
-   authorized — fronting configured or not. Rationale: any local process
-   already has direct `comms.sh` access, so loopback adds no privilege, and
-   locking out the operator's own desktop browser when remote is enabled is
-   a false control. The perimeter is the loopback bind + the tailnet.
-2. A request bearing a `Tailscale-User-Login` header is authorized iff
+0. A request bearing `Tailscale-Funnel-Request` → **403, always**, whatever
+   else it carries. Funnel is public internet and anonymous; `remote.sh` only
+   ever uses `serve`, and the server must fail CLOSED if anything else fronts it.
+1. A request bearing a `Tailscale-User-Login` header is authorized iff
    fronting is configured (`viewer-config.json` exists) AND the header equals
-   `allowed_login`; otherwise → 403 with zero state change. (`tailscale
-   serve` sets these headers on proxied requests; a locally forged header is
-   a local process, which is already trusted per rule 1 — the mismatch check
-   exists to fail loudly on the wrong tailnet user, not to stop local root.)
+   `allowed_login`; otherwise → 403 with zero state change.
+2. A loopback request bearing **no** identity header:
+   - **fronting NOT configured** → authorized. Loopback genuinely is the whole
+     perimeter, and any local process already has direct `comms.sh` access.
+   - **fronting configured** → authorized only with a valid **console key**
+     (`X-AC-Console-Key`). Without it the request may fetch the static shell
+     (`/`, no room data) and nothing else.
+3. Any non-loopback client address → 403.
+
+**Why rule 2 splits.** Header ABSENCE is not evidence of locality: every
+`tailscale serve` request also arrives from `127.0.0.1`, because the proxy
+connects to loopback. Treating "no identity header" as trusted therefore made
+auth fail OPEN under any front that does not inject identity headers (funnel,
+plain TCP serve) — an anonymous public read/write service that could post and
+steer as the operator. The split keeps the local-only install unchanged and
+demands proof exactly when the situation is ambiguous.
+
+**Console key.** Minted per launch, kept ONLY in the server's memory, and handed
+to the browser once in the URL fragment (`#k=…`). The page moves it to
+`sessionStorage` and strips the fragment. Fragments are never transmitted to a
+server and `sessionStorage` never touches disk, so no other local process can
+read it — which is the point, and why it must NOT be written to a file (a
+same-user-readable file would prove nothing).
 
 **New read endpoints**: `GET /api/rooms` (all rooms in the state dir: key,
 repo_root, live-session count) · `GET /api/export?room=<key>` (feed download).
@@ -400,7 +417,10 @@ verbs fail closed instead of posting as the most-recently-updated session; prove
 ancestry beats a contradictory CLAUDE_SESSION_ID) · `nudge-gates` (off without
 the flag; agent caller refused; `waiting`/`busy`/focused/ambiguous targets never
 typed into; payload is exactly `/comms log`; Enter is a separate op; rate
-limited; audited) · `post-endpoint-auth` (loopback write OK; simulated fronted request
+limited; audited) · `viewer-front-fail-closed` (funnel request refused even with
+a valid key or matching identity; once fronting is configured a keyless loopback
+read is 403 while the static shell still loads; keyless write refused with zero
+state change; local-only install unchanged) · `post-endpoint-auth` (loopback write OK; simulated fronted request
 without matching identity header → 403; with match → OK) · `notify-optional`
 (no notify.json → no curl attempted; with it → fire-and-forget, hook still <
 budget). Existing 13 scenarios must stay green.

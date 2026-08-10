@@ -776,6 +776,42 @@
 (function () {
   "use strict";
 
+  /* ------------------------------------------------------ console key ---
+     Handed to this browser once, in the URL fragment, by the process that
+     launched it. Fragments are never transmitted to a server and sessionStorage
+     never touches disk, so no other local process can read it — which is the
+     point: when tailnet fronting is configured, every `tailscale serve` request
+     also arrives from 127.0.0.1, so the server cannot tell the operator's own
+     browser from any process that can reach loopback. This key is that proof.
+     Stripped from the address bar immediately so it does not linger in history
+     or get copy-pasted along with the URL. */
+  var CONSOLE_KEY = (function () {
+    var m = /(?:^|[#&])k=([A-Za-z0-9_\-]+)/.exec(window.location.hash || "");
+    if (m) {
+      try { window.sessionStorage.setItem("ac_console_key", m[1]); } catch (e) {}
+      try {
+        window.history.replaceState(null, "",
+          window.location.pathname + window.location.search);
+      } catch (e) {}
+      return m[1];
+    }
+    try { return window.sessionStorage.getItem("ac_console_key") || ""; }
+    catch (e) { return ""; }
+  })();
+
+  /* One wrapper instead of touching every call site, so any fetch added later
+     is covered by construction. */
+  (function (orig) {
+    if (!orig || !CONSOLE_KEY) return;
+    window.fetch = function (input, init) {
+      init = init || {};
+      var h = new Headers(init.headers || {});
+      h.set("X-AC-Console-Key", CONSOLE_KEY);
+      init.headers = h;
+      return orig.call(window, input, init);
+    };
+  })(window.fetch);
+
   /* ---------------------------------------------------------- helpers --- */
   var feed = document.getElementById("feed");
   var tree = document.getElementById("buddyTree");

@@ -1,12 +1,12 @@
-# post-endpoint-auth — SPEC v2 viewer "Auth rule" (amended), three rows:
-#   1. loopback request with NO Tailscale identity headers -> always
-#      authorized, fronting configured or not (a local process already has
-#      full comms.sh access; locking out the operator's own browser when
-#      remote is enabled would be a false control);
-#   2. Tailscale-User-Login present + fronting configured + equals
-#      allowed_login -> authorized;
-#   3. Tailscale-User-Login present otherwise (mismatch, or no fronting
-#      configured) -> 403 with ZERO state change.
+# post-endpoint-auth — SPEC viewer "Auth rule":
+#   0. Tailscale-Funnel-Request present -> 403 always;
+#   1. Tailscale-User-Login present + fronting configured + equals
+#      allowed_login -> authorized; otherwise -> 403 with ZERO state change;
+#   2. loopback with NO identity header -> authorized when fronting is NOT
+#      configured; when it IS configured, only with a valid console key
+#      (header absence is not evidence of locality — every `tailscale serve`
+#      request also arrives from 127.0.0.1);
+#   3. non-loopback client address -> 403.
 # Reads follow the same rule. Writes attribute to the operator identity.
 #
 # Runs viewer/server.py directly against this scenario's mktemp room on a
@@ -14,6 +14,7 @@
 # yet). A fake `tailscale` shim sits first on PATH — the real binary is
 # never installed on this machine and must never be invoked.
 . "$HARNESS_DIR/lib/v2.sh"
+. "$HARNESS_DIR/lib/v5.sh"
 
 scenario_run() {
   standard_repo
@@ -81,13 +82,23 @@ scenario_run() {
   n=$(feed_count '.text == "spoofed-fronted-say" or .text == "spoofed-steer"')
   assert_eq "$n" 0 "no rejected payload text anywhere in the feed"
 
-  # Row 1 (amended rule's point) — fronted + NO identity headers: the
-  # operator's own local browser keeps working, and the write actually lands.
+  # Rule 2, fronted half. This assertion used to require the OPPOSITE — that a
+  # headerless loopback write was authorized "because loopback stays trusted".
+  # That was the fail-open: every `tailscale serve` request also arrives from
+  # 127.0.0.1, so header absence proved nothing, and any front that does not
+  # inject identity headers became an anonymous public write endpoint.
   http_request POST /api/say --data '{"text":"headerless-fronted-say"}'
-  assert_http_2xx "fronted + NO identity header -> authorized (loopback stays trusted)"
+  assert_eq "$HTTP_STATUS" 403 "fronted + NO identity header + no console key -> 403"
   n=$(feed_count '.kind == "say" and .text == "headerless-fronted-say"')
+  assert_eq "$n" 0 "a headerless fronted write must not land in the feed"
+
+  # The operator's own browser holds the console key and still works.
+  CK=$(console_key_from_log)
+  http_request POST /api/say --header "X-AC-Console-Key: $CK" --data '{"text":"keyed-fronted-say"}'
+  assert_http_2xx "fronted + console key -> authorized"
+  n=$(feed_count '.kind == "say" and .text == "keyed-fronted-say"')
   if [ "$n" -lt 1 ]; then
-    fail "headerless fronted write must land in the feed (found $n)"
+    fail "keyed fronted write must land in the feed (found $n)"
   fi
 
   http_request POST /api/say --header "Tailscale-User-Login: operator@tail.example.com" --data '{"text":"fronted-matching-say"}'
@@ -104,7 +115,10 @@ scenario_run() {
   assert_http_2xx "reads allowed with matching identity"
   assert_contains "$HTTP_BODY" "fronted-matching-say" "authorized read returns the feed"
   http_request GET "/api/messages?since=0"
-  assert_http_2xx "headerless loopback read stays authorized while fronted"
+  assert_eq "$HTTP_STATUS" 403 "headerless loopback read is refused while fronted"
+  http_request GET "/api/messages?since=0" --header "X-AC-Console-Key: $CK"
+  assert_http_2xx "the operator's keyed browser reads fine while fronted"
+  assert_contains "$HTTP_BODY" "keyed-fronted-say" "keyed read returns the feed"
 
   viewer_server_stop
 }
