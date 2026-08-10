@@ -312,6 +312,12 @@ ensure_room() {
   [ -n "$ROOM_KEY" ] || return 1
   RD="$COMMS_STATE_DIR/$ROOM_KEY"
   mkdir -p "$RD/touches" "$RD/cursors" "$RD/warned" "$RD/archive" "$RD/steer" 2>/dev/null || return 1
+  # Owner-only. The state dir holds the whole inter-agent feed and, when
+  # configured, notify.json — whose ntfy topic is a bearer credential: anyone who
+  # can read it can subscribe to the operator's steer notifications. It defaulted
+  # to 755 (world-traversable), which is wrong on any shared host and free to fix
+  # here. Best effort; never fail a hook over it.
+  chmod 700 "$COMMS_STATE_DIR" 2>/dev/null || true
   if [ ! -f "$RD/room.json" ] && have_jq; then
     jq -nc --arg r "$REPO_ROOT" --arg k "$ROOM_KEY" --argjson t "$NOW_MS" \
       '{repo_root:$r, room_key:$k, created_at_ms:$t}' > "$RD/room.json" 2>/dev/null || true
@@ -1185,15 +1191,20 @@ INJECT_MINE_JQ='
 # messages, never join/leave/overlap/steer kinds (steers ride the dedicated
 # inbox, not the chatter path), never anything echoing the v1 banner, and —
 # spoof/echo guard (SPEC v2) — never a say/dm/status/touch whose text carries
-# the OPERATOR marker: only the steer channel may speak with operator authority.
+# ANY banner marker: only the steer channel may speak with operator authority.
+# Matching the "[agent-comms" prefix rather than the exact opening tags also
+# catches the CLOSING markers ("[agent-comms end]", "[agent-comms:operator
+# end]"), which the exact-tag test missed. Control characters are already
+# stripped from delivered text, so a forged terminator could not open text
+# "outside" the banner structurally — but a mid-line fake end-tag is still the
+# kind of thing a model can be nudged by, and dropping it costs nothing.
 INJECT_FILTER_JQ='
 fromjson? // empty
 | select(type == "object")
 | select((.session_id // "") != $sid)
 | (.kind // "") as $k
 | select($k == "dm" or $k == "say" or $k == "status" or $k == "touch")
-| select(((.text // "") | contains("[agent-comms]")) | not)
-| select(((.text // "") | contains("[agent-comms:operator]")) | not)
+| select(((.text // "") | contains("[agent-comms")) | not)
 | ((.files // []) | map(select(type == "string"))) as $fs
 | select(
     ($k == "dm" and (.to // "") == $sid)
@@ -2597,7 +2608,16 @@ NUDGE_PID=""; NUDGE_STATUS=""; NUDGE_NAME=""; NUDGE_REASON=""
 nudge_lookup() { # $1 sid -> NUDGE_PID/NUDGE_STATUS/NUDGE_NAME; 1 when not live
   NUDGE_PID=""; NUDGE_STATUS=""; NUDGE_NAME=""
   local row
-  row=$(live_roster | SQ="$1" awk -F '\t' '$1 == ENVIRON["SQ"] { print; exit }') || row=""
+  # No `exit` in the awk, and no `|| row=""`. Together they were a race that
+  # discarded successful matches: awk exiting on the first hit closes the pipe,
+  # live_roster takes SIGPIPE, `set -o pipefail` makes the pipeline non-zero,
+  # and the fallback then wiped the row awk had just printed.
+  # It only fires once the roster is long enough that awk finishes first — so it
+  # passed every scenario (2-3 fake sessions) and failed on a real machine with
+  # four, reporting "not a live session in this room" about a session sitting
+  # right there in `who`.
+  row=$(live_roster | SQ="$1" awk -F '\t' '$1 == ENVIRON["SQ"] { print }') || true
+  row=${row%%"$NL"*}
   [ -n "$row" ] || return 1
   NUDGE_PID=$(printf '%s\n' "$row" | cut -f2)
   NUDGE_NAME=$(printf '%s\n' "$row" | cut -f3)

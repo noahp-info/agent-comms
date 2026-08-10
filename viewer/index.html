@@ -270,6 +270,13 @@
     padding:0 2px 2px 33px; font-size:10px; color:#a03000;
     white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
   }
+  .bwake { padding:0 2px 3px 33px; }
+  .wakebtn {
+    display:inline-block; border:1px solid #404040; background:#d4d0c8;
+    padding:1px 8px; font-size:10px; cursor:pointer;
+    box-shadow: inset -1px -1px #808080, inset 1px 1px #fff;
+  }
+  .wakebtn:active { box-shadow: inset 1px 1px #808080, inset -1px -1px #fff; }
   .echostack.pending { opacity:.72; }
   .echostack.failed { opacity:1; }
   .echostatus { padding:0 2px 3px 8px; font-size:10px; font-style:italic; color:#6a6a6a; }
@@ -1507,6 +1514,14 @@
     if (noRx) {
       html += "<div class='bnorx'>&#9888; can&rsquo;t receive yet &mdash; restart to reach</div>";
     }
+    /* Wake is offered only on idle + reachable sessions, matching the engine's
+       hard gate. An idle session has already stopped, so nothing delivers its
+       queued messages until someone prompts it — from a phone this button is
+       the only way to do that. */
+    if (cls === "idle" && !noRx && sid) {
+      html += "<div class='bwake'><span class='wakebtn' data-wake='" + esc(sid) +
+              "' title='Type /comms log at this session&rsquo;s prompt so it reads what is queued'>Wake</span></div>";
+    }
     if (dep) {
       html += "<div class='bdeploy'>&#128640; deploying &#8594; <code>" + esc(dep.target) +
               "</code> (" + esc(dep.action || "deploy") + ")</div>";
@@ -1559,6 +1574,27 @@
      is also covered by the same-sid quick-second-click fallback below. */
   var lastClickSid = "", lastClickTs = 0;
   tree.addEventListener("click", function (e) {
+    /* Wake is handled before buddy selection: the button lives inside the
+       roster, and clicking it should not also select/open an IM window. */
+    var wt = e.target;
+    if (wt && wt.classList && wt.classList.contains("wakebtn")) {
+      var wsid = wt.getAttribute("data-wake");
+      if (!wsid) return;
+      wt.textContent = "Waking…";
+      apiPost("/api/nudge", { sid: wsid })
+        .then(function (res) {
+          wt.textContent = "Wake";
+          if (res && res.nudged) {
+            sysLine("woke " + (nameBySid[wsid] || wsid.slice(0, 8)));
+          } else {
+            /* Refusals are normal — gated off, not idle any more, rate limited.
+               Show the engine's own reason rather than a generic failure. */
+            sysLine("not woken: " + ((res && res.detail) || "refused"));
+          }
+        })
+        .catch(function (err) { wt.textContent = "Wake"; writeFail(err, "wake"); });
+      return;
+    }
     var b = buddyFromEvent(e);
     if (!b) return;
     selSid = b.getAttribute("data-sid") || "";
