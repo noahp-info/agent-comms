@@ -383,8 +383,17 @@ could have approved its own request. Reading grant state stays unauthenticated
 - **A1 — Gated set: a narrow explicit list**, not the deploy detector. The
   deploy detection in `hookfn_bash_pre` is tuned for *announcing* — it errs
   toward matching so nobody misses a warning. A gate errs the other way: a false
-  match blocks real work and trains the operator to rubber-stamp. Default list,
-  overridable one pattern per line in `$COMMS_STATE_DIR/gated-commands`:
+  match blocks real work and trains the operator to rubber-stamp.
+  A pattern matches only at the **head of a command segment**, never as a bare
+  substring: segments split on `;` `&&` `||` `|` and newlines, then leading
+  whitespace, env assignments and wrapper words (`sudo`, `env`, `nohup`, `time`,
+  `command`) are stripped. So `cd /x && FOO=1 sudo terraform apply` gates, while
+  `grep -rn "terraform apply" docs/` does not. A substring matcher shipped once
+  and denied the latter, blocking real work within a minute of the gate being
+  switched on. **Scope:** this reads command TEXT and is not a sandbox —
+  `bash -c`, `eval`, or a script running a gated command internally will not
+  match. Default list, overridable (replacing it entirely) one pattern per line
+  in `$COMMS_STATE_DIR/gated-commands`:
   ```
   git push
   git merge
@@ -554,7 +563,9 @@ single use; a grant never transfers to a different command; a granted request is
 payload; with the nudge off, approving still succeeds and reports that nothing
 was woken) · `install-idempotent` (installing twice never registers a hook
 command twice, and a new hook still lands beside an existing one) ·
-`post-endpoint-auth` (loopback write OK; simulated fronted request
+`gated-command-matching` (mentioning a gated pattern — echoing, grepping, JSON
+payloads — is NOT gated; real invocations behind separators, env assignments and
+wrapper words ARE; a custom list replaces the default) · `post-endpoint-auth` (loopback write OK; simulated fronted request
 without matching identity header → 403; with match → OK) · `notify-optional`
 (no notify.json → no curl attempted; with it → fire-and-forget, hook still <
 budget). Existing 13 scenarios must stay green.

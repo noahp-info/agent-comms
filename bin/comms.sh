@@ -2000,20 +2000,72 @@ rm -rf
 PATTERNS
 }
 
+# A pattern matches only at the HEAD of a command segment — never anywhere in
+# the string.
+#
+# A raw substring test matches any command that merely MENTIONS a pattern:
+# echoing it, grepping for it, writing documentation about it, or carrying it
+# inside a JSON payload. That is not hypothetical — a substring matcher shipped
+# here and blocked this project's own development within a minute of being
+# switched on, denying `grep -rn "terraform apply" docs/`. A gate that fires on
+# false positives blocks real work and trains the operator to approve without
+# reading, which is worse than no gate.
+#
+# Segments split on ; && || | and newlines; leading whitespace, env assignments
+# (FOO=bar) and wrapper words are stripped, so `cd /x && FOO=1 sudo terraform
+# apply` still matches.
+#
+# Scope, stated plainly: this reads command TEXT. It is not a sandbox and does
+# not resolve indirection — `bash -c '…'`, `eval`, or a script that runs a gated
+# command internally will not match. It gates the legible path, which is the
+# path a prompt-injected agent takes.
+strip_cmd_prefixes() { # $1 segment -> prints the head command
+  local s="$1" first guard=0
+  while [ "$guard" -lt 12 ]; do
+    guard=$((guard + 1))
+    case "$s" in
+      [[:space:]]*) s=${s#?}; continue ;;
+    esac
+    first=${s%%[[:space:]]*}
+    case "$first" in
+      *=*) case "$s" in *[[:space:]]*) s=${s#*[[:space:]]}; continue ;; esac ;;
+    esac
+    case "$s" in
+      sudo[[:space:]]*|env[[:space:]]*|nohup[[:space:]]*|time[[:space:]]*|command[[:space:]]*)
+        s=${s#*[[:space:]]}; continue ;;
+    esac
+    break
+  done
+  printf '%s' "$s"
+}
+
 gated_cmd() { # $1 command -> 0 when it needs approval
-  local pats line
+  local pats line rest seg
   if [ -f "$GATED_FILE" ]; then
     pats=$(cat "$GATED_FILE" 2>/dev/null) || pats=""
   else
     pats=$(gated_default)
   fi
-  while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    case "$line" in \#*) continue ;; esac
-    case "$1" in *"$line"*) return 0 ;; esac
-  done <<EOF
+  # normalize every separator to ';' so one loop can walk the segments
+  rest=$(printf '%s' "$1" | tr '\n' ';' | sed 's/&&/;/g; s/||/;/g; s/|/;/g')
+  while [ -n "$rest" ]; do
+    case "$rest" in
+      *\;*) seg=${rest%%;*}; rest=${rest#*;} ;;
+      *)    seg=$rest; rest="" ;;
+    esac
+    seg=$(strip_cmd_prefixes "$seg")
+    [ -n "$seg" ] || continue
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      case "$line" in \#*) continue ;; esac
+      case "$seg" in
+        "$line") return 0 ;;
+        "$line"[[:space:]]*) return 0 ;;
+      esac
+    done <<EOF
 $pats
 EOF
+  done
   return 1
 }
 
