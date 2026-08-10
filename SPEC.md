@@ -227,8 +227,15 @@ where this section explicitly amends it.
   `--as-viewer` flag must never be sufficient.
 - **Limits, stated in the contract** (SECURITY.md expands): this guard is not
   authentication against same-user processes. Detaching from the process tree,
-  reading the token file, or appending directly to `steer/<sid>.jsonl` all still
-  work. It removes the zero-effort paths; it does not move the trust boundary.
+  overriding `COMMS_SESSIONS_DIR`, reading the token file, or appending directly
+  to `steer/<sid>.jsonl` all still work. It removes the zero-effort paths; it
+  does not move the trust boundary.
+- **Out-of-band echo.** Because prevention is unavailable, every DELIVERED steer
+  fires one ntfy push naming the receiving session and quoting the note (subject
+  to `notify.json` existing). It MUST hang off consume, never off the `steer`
+  verb: a direct inbox append never reaches the verb, and that is the forgery
+  worth catching. Past `STEER_ECHO_MAX` (5) in `STEER_ECHO_WINDOW_MS` (5m), emit
+  ONE explicit warning and go quiet, so a flood cannot drown the signal.
 - **Caller identity generally.** `my_sid` resolves proven ancestry FIRST, falls
   back to `CLAUDE_SESSION_ID`, and then FAILS. It must never guess — the former
   fallback picked the most-recently-updated live session, silently attributing an
@@ -420,7 +427,12 @@ typed into; payload is exactly `/comms log`; Enter is a separate op; rate
 limited; audited) · `viewer-front-fail-closed` (funnel request refused even with
 a valid key or matching identity; once fronting is configured a keyless loopback
 read is 403 while the static shell still loads; keyless write refused with zero
-state change; local-only install unchanged) · `post-endpoint-auth` (loopback write OK; simulated fronted request
+state change; local-only install unchanged) · `resident-console-key`
+(`serve.sh --resident` prints a `#k=` URL and that key authorizes against the
+detached server) · `steer-echo-out-of-band` (a delivered steer is echoed via
+ntfy; a steer appended STRAIGHT to the inbox — bypassing the verb entirely — is
+still echoed; a flood collapses to one warning; no notify.json → no push) ·
+`post-endpoint-auth` (loopback write OK; simulated fronted request
 without matching identity header → 403; with match → OK) · `notify-optional`
 (no notify.json → no curl attempted; with it → fire-and-forget, hook still <
 budget). Existing 13 scenarios must stay green.
