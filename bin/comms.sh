@@ -573,6 +573,52 @@ consume_steers() { # $1 sid
 $fmt
 EOF
   STEER_NOTES=${body%"$NL"}
+  steer_echo "$1" "$STEER_NOTES"
+  return 0
+}
+
+# steer_echo — push every DELIVERED steer out of band, to the operator's phone.
+#
+# Detection, not prevention. The producer guard cannot authenticate a same-user
+# caller (SECURITY.md is explicit that a single env var defeats it), so the
+# practical defense against a forged operator note is that the operator learns
+# of it within seconds: a steer you did not send produces a push you did not
+# expect.
+#
+# Deliberately fired from CONSUME, not from the `steer` verb. An emit-time echo
+# would only cover notes that went through v_steer — and the widest forgery path
+# is appending a line straight to steer/<sid>.jsonl, which skips the engine
+# entirely. Everything actually DELIVERED passes through here, however it got
+# into the inbox.
+#
+# Burst guard: a forger could spam steers to bury the real signal in noise, so
+# past STEER_ECHO_MAX in a window we send ONE explicit warning and go quiet
+# rather than emitting hundreds of pushes.
+STEER_ECHO_WINDOW_MS=300000   # 5m
+STEER_ECHO_MAX=5              # pushes per window before summarizing
+steer_echo() { # $1 receiving sid  $2 delivered note text
+  [ -n "${2:-}" ] || return 0
+  [ -f "$COMMS_STATE_DIR/notify.json" ] || return 0
+  local f="$RD/steer-echo" line="" ws=0 n=0
+  if [ -f "$f" ]; then
+    IFS= read -r line < "$f" 2>/dev/null || true
+    ws=${line%% *}
+    n=${line##* }
+  fi
+  case "$ws" in ''|*[!0-9]*) ws=0 ;; esac
+  case "$n" in ''|*[!0-9]*) n=0 ;; esac
+  if [ "$ws" -eq 0 ] || [ $((NOW_MS - ws)) -ge "$STEER_ECHO_WINDOW_MS" ]; then
+    ws=$NOW_MS
+    n=0
+  fi
+  n=$((n + 1))
+  printf '%s %s' "$ws" "$n" > "$f" 2>/dev/null
+  if [ "$n" -le "$STEER_ECHO_MAX" ]; then
+    clip_var "$2" 160
+    notify_send "agent-comms: $(session_name "$1") received an OPERATOR steer — $CLIPPED (room $ROOM_KEY). If you did not send this, the room is compromised."
+  elif [ "$n" -eq $((STEER_ECHO_MAX + 1)) ]; then
+    notify_send "agent-comms: MORE than $STEER_ECHO_MAX operator steers delivered in $((STEER_ECHO_WINDOW_MS / 60000))m (room $ROOM_KEY); further echoes suppressed. If you did not send these, treat the room as compromised."
+  fi
   return 0
 }
 

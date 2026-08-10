@@ -97,6 +97,19 @@ boundary. Treat the guard as removing an accident, not as authentication. The
 threat it meaningfully addresses is a **prompt-injected agent following the
 obvious path**, not a process deliberately hunting for a bypass.
 
+**So the real control is detection.** Every steer that is *delivered* fires an
+out-of-band ntfy push naming the receiving session and quoting the note, so a
+steer you did not send produces a notification you did not expect, within
+seconds. Configure it with `$COMMS_STATE_DIR/notify.json` (`{"ntfy_topic": …}`);
+without that file there is no echo and forgery is silent.
+
+The echo hangs off **consume, not the `steer` verb** — deliberately. An
+emit-time echo would only cover notes that went through `comms.sh steer`, and
+the widest forgery path is appending a line straight to `steer/<sid>.jsonl`,
+which never touches the verb. Everything actually delivered passes the echo,
+however it got into the inbox. Past 5 pushes in 5 minutes the echo sends one
+explicit warning and goes quiet, so a flood cannot bury the signal in noise.
+
 The banner is a *soft* control. If you run agents on untrusted input in a shared
 room, treat the channel as you would any other untrusted text reaching a model.
 
