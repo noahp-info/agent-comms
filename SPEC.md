@@ -240,11 +240,25 @@ where this section explicitly amends it.
 - New hook: **Stop** (sync, timeout 10) → `comms.sh hook-stop`. On each stop:
   1. If `.stop_hook_active` is true → exit 0 immediately (never loop).
   2. Consume pending steers for this sid (per-sid first, then room-wide not
-     yet seen by this sid): if any → emit `{"decision": "block", "reason":
-     "<steer-bannered note(s)>"}` so the session continues with the note.
+     yet seen by this sid) AND drain ordinary traffic through the SAME
+     relevance filter and cursor `hook-inject` uses (`dm` to me, file-less
+     `say` broadcast, `say`/`status`/`touch` overlapping my recent touches;
+     spoof/echo guards apply identically — never a second, weaker filter).
+     If either produced content → emit `{"decision": "block", "reason":
+     "<steer-bannered note(s)> then <v1-bannered chatter>"}` so the session
+     continues with it. Steers prepend ahead of chatter, same order as
+     `hook-inject`. A delivering stop posts NO awaiting-input status.
   3. Otherwise append ONE `status` record `"at a stopping point — awaiting
      input"` (deduped: skip if this sid's latest feed record is already an
      awaiting-input status) and exit 0 silently.
+- **Delivery-at-stop costs one turn.** `decision:"block"` makes the session
+  continue, so each drain spends an extra model turn on the delivered content.
+  That is the contract price of reaching a session that would otherwise sit
+  idle until a human types. Two properties bound it: `stop_hook_active` stops
+  the delivering session after one extra turn, and the only record a quiet stop
+  appends is the FILE-LESS awaiting-input status — which the filter never
+  passes (`status` requires overlapping files), so no stop can wake another
+  session and no cascade exists.
 - `hook-inject` (UserPromptSubmit) also consumes pending steers first and
   prepends them (operator banner) ahead of ordinary traffic — mid-conversation
   delivery when the operator prompts before the next stop.
@@ -321,7 +335,13 @@ chatter) · `steer-once-only` (never delivered twice across stop+inject) ·
 `steer-producer-guard` (no agent-reachable verb emits steer; spoofed say with
 operator marker is dropped) · `stop-status-dedup` (repeated stops → one
 awaiting-input status) · `stop-hook-active-guard` (stop_hook_active → exit 0,
-no block) · `post-endpoint-auth` (loopback write OK; simulated fronted request
+no block) · `dm-delivered-at-stop` (pending dm → hook-stop blocks with the v1
+banner, not the operator banner; consumed once, never redelivered at a later
+stop or prompt) · `say-relevant-delivered-at-stop` (file-less say blocks a
+stop; a say carrying files the reader never touched does NOT — stop and prompt
+run the SAME filter) · `stop-drain-no-cascade` (the file-less awaiting-input
+status is structurally undeliverable, so stops never wake each other) ·
+`post-endpoint-auth` (loopback write OK; simulated fronted request
 without matching identity header → 403; with match → OK) · `notify-optional`
 (no notify.json → no curl attempted; with it → fire-and-forget, hook still <
 budget). Existing 13 scenarios must stay green.
