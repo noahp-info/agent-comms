@@ -278,6 +278,20 @@ export AC_FIXTURE="$FIXTURE"
 export AC_COMMS_SH="$COMMS_SH"
 export AC_PROJECTS_DIR="$PROJECTS_DIR"
 
+# Console key. Generated HERE rather than inside server.py because --resident
+# detaches the server: serve.sh must know the key to print (and open) the keyed
+# URL, and the server's stdout is gone by then. server.py mints its own if this
+# is unset, so a directly-launched server still works.
+#
+# Passing it through the environment means a same-user process can read it out
+# of the server's env. That is consistent with the rest of the model — same-user
+# is already inside the trust boundary — and it does not weaken what this key is
+# for: a funnel/TCP-fronted REMOTE request cannot read a local process's
+# environment, so the fail-open it closes stays closed. Do not treat it as a
+# barrier against local processes.
+AC_CONSOLE_KEY=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))' 2>/dev/null) || AC_CONSOLE_KEY=""
+export AC_CONSOLE_KEY
+
 if [ "$RESIDENT" -eq 1 ]; then
   # Detached mode: the server outlives this shell. It writes viewer.json with
   # its own pid, so `comms.sh kill` still stops it. The server never opens the
@@ -290,7 +304,14 @@ if [ "$RESIDENT" -eq 1 ]; then
   VJ="$STATE_DIR/$ROOM/viewer.json"
   PORT_FOUND=""
   i=0
-  while [ "$i" -lt 50 ]; do
+  # 20s base. The old 10s cap declared a healthy server dead on slow or loaded
+  # hardware: python3 cold-start plus the bind can take well over ten seconds,
+  # and this poll spins only until the server writes viewer.json, so a generous
+  # ceiling costs nothing in the normal case. AC_STARTUP_SLACK multiplies it for
+  # shared CI runners.
+  RESIDENT_TRIES=$(( 100 * ${AC_STARTUP_SLACK:-1} ))
+  case "$RESIDENT_TRIES" in ''|*[!0-9]*|0) RESIDENT_TRIES=100 ;; esac
+  while [ "$i" -lt "$RESIDENT_TRIES" ]; do
     PORT_FOUND=$(AC_VJ="$VJ" AC_SRV_PID="$SRV_PID" python3 -c 'import json,os
 try:
     v = json.load(open(os.environ["AC_VJ"]))
@@ -310,6 +331,12 @@ except Exception:
   fi
 
   URL="http://localhost:$PORT_FOUND"
+  # The keyed URL is what a browser must open when tailnet fronting is
+  # configured. Printed in full so a manually-opened tab has it too — a resident
+  # server has no stdout left to ask.
+  if [ -n "$AC_CONSOLE_KEY" ]; then
+    URL="$URL/#k=$AC_CONSOLE_KEY"
+  fi
   echo "[agent-comms] resident viewer for room $ROOM -> $URL  (pid $SRV_PID; stop with: comms.sh kill)"
   if [ "$NO_OPEN" -eq 0 ]; then
     if [ "$(uname)" = "Darwin" ]; then
