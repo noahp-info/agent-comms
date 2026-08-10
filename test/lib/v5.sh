@@ -125,3 +125,26 @@ console_key_from_log() {
   sed -n 's|.*#k=\([A-Za-z0-9_-][A-Za-z0-9_-]*\).*|\1|p' \
     "$SCEN_ROOT/server.log" 2>/dev/null | head -1
 }
+
+# ------------------------------------------------------------ approval gate
+
+# hook_approve <sid> <cwd> <command> — PreToolUse Bash envelope for hook-approve
+hook_approve() {
+  hook "$1" "$2" hook-approve \
+    "$(jq -cn --arg c "$3" '{hook_event_name:"PreToolUse", tool_name:"Bash", tool_input:{command:$c}}')"
+}
+
+enable_approval()  { : > "$COMMS_STATE_DIR/approval-required"; }
+disable_approval() { rm -f "$COMMS_STATE_DIR/approval-required" 2>/dev/null || true; }
+
+# assert_denied <label> — hook-approve refused the command
+assert_denied() {
+  assert_json "$HOOK_OUT" '.hookSpecificOutput.permissionDecision == "deny"' "$1"
+}
+
+# assert_allowed <label> — hook-approve stayed silent (silence == allow)
+assert_allowed() {
+  if printf '%s' "${HOOK_OUT:-}" | grep -q "permissionDecision"; then
+    fail "$1: expected a silent allow, got: $HOOK_OUT"
+  fi
+}

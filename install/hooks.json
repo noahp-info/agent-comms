@@ -38,6 +38,11 @@
       "hooks": [
         {
           "type": "command",
+          "command": "$HOME/.claude/scripts/comms.sh hook-approve",
+          "timeout": 10
+        },
+        {
+          "type": "command",
           "command": "$HOME/.claude/scripts/comms.sh hook-bash-pre",
           "timeout": 5
         }

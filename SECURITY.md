@@ -113,6 +113,31 @@ explicit warning and goes quiet, so a flood cannot bury the signal in noise.
 The banner is a *soft* control. If you run agents on untrusted input in a shared
 room, treat the channel as you would any other untrusted text reaching a model.
 
+### 1a. Steer is guidance, never authority
+
+Because the producer guard cannot authenticate a same-user caller, `steer` must
+not be able to authorize anything — a forged *"yes, ship it"* is
+indistinguishable from a real one. The delivered banner now says so explicitly:
+it is operator **guidance**, and it cannot permit a deploy, push, merge or
+deletion however it is worded.
+
+Authority has its own channel: **request → approve → grant**, enforced at a
+`PreToolUse` hook (`hook-approve`), off unless
+`$COMMS_STATE_DIR/approval-required` exists. A grant is bound to the SHA-256 of
+the exact command, single use, expiring, and held only in the viewer server's
+memory — never a file, because a same-user-readable file would be forgeable and
+that is the whole failure mode being avoided.
+
+Why the hook holds where the file-based guard does not: the realistic adversary
+is a **prompt-injected model**, and such a model can only forge a grant if it can
+run Bash — which is exactly what the gate denies. It does **not** defend against
+an attacker with arbitrary code execution as your uid, who can edit
+`settings.json` to remove the hook or kill the viewer. Same-uid is still not a
+boundary.
+
+Fail-closed everywhere: no viewer running, expired request, hash mismatch,
+already-consumed grant, or an unreachable viewer all deny.
+
 ### 1b. The nudge types into a terminal (opt-in, off by default)
 
 `comms.sh nudge <target>` wakes an **idle** session by typing at its prompt, so
