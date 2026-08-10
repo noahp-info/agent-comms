@@ -304,7 +304,14 @@ if [ "$RESIDENT" -eq 1 ]; then
   VJ="$STATE_DIR/$ROOM/viewer.json"
   PORT_FOUND=""
   i=0
-  while [ "$i" -lt 50 ]; do
+  # 20s base. The old 10s cap declared a healthy server dead on slow or loaded
+  # hardware: python3 cold-start plus the bind can take well over ten seconds,
+  # and this poll spins only until the server writes viewer.json, so a generous
+  # ceiling costs nothing in the normal case. AC_STARTUP_SLACK multiplies it for
+  # shared CI runners.
+  RESIDENT_TRIES=$(( 100 * ${AC_STARTUP_SLACK:-1} ))
+  case "$RESIDENT_TRIES" in ''|*[!0-9]*|0) RESIDENT_TRIES=100 ;; esac
+  while [ "$i" -lt "$RESIDENT_TRIES" ]; do
     PORT_FOUND=$(AC_VJ="$VJ" AC_SRV_PID="$SRV_PID" python3 -c 'import json,os
 try:
     v = json.load(open(os.environ["AC_VJ"]))

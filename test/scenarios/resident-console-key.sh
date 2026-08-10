@@ -23,9 +23,12 @@ scenario_run() {
   [ -f "$sh" ] || fail "viewer/serve.sh is missing"
 
   port=$(free_port)
+  # Shared CI runners cold-start python3 slowly; scale the launcher's own
+  # startup poll the same way the harness scales its wall-time budgets.
   out=$(cd "$REPO" && COMMS_STATE_DIR="$COMMS_STATE_DIR" \
         COMMS_SESSIONS_DIR="$COMMS_SESSIONS_DIR" \
         COMMS_NAMES_FILE="$COMMS_NAMES_FILE" \
+        AC_STARTUP_SLACK="${HARNESS_TIMING_SLACK:-1}" \
         /bin/bash "$sh" --room "$key" --port "$port" --no-open --resident 2>&1) || true
 
   case "$out" in
