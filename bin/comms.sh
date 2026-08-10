@@ -1697,11 +1697,20 @@ hookfn_inject() {
 # Stop hook (SPEC v2 "Stopping points"). Order is contractual:
 #   1. stop_hook_active guard FIRST — never loop a stopped session.
 #   2. Consume pending steers (per-sid inbox, then room-wide not yet seen by
-#      this sid); if any, emit {"decision":"block","reason":<operator-bannered
-#      note(s)>} so the session continues with the operator's note.
+#      this sid) AND drain relevant ordinary traffic through inject_ordinary
+#      (the SAME relevance filter and cursor hook-inject uses — never a second,
+#      weaker filter); if either produced content, emit {"decision":"block",
+#      "reason":<steer note(s) then chatter>} so the session continues with it.
+#      Steers are prepended ahead of chatter, exactly as hook-inject orders them.
 #   3. Otherwise post ONE deduped "at a stopping point — awaiting input"
 #      status (skipped while paused — stealth and room-quiet win) and exit 0
 #      silently; the optional ntfy ping then fires in the background.
+#
+# Why draining here cannot cascade between sessions: the only record a quiet
+# stop appends is the FILE-LESS awaiting-input status, and INJECT_FILTER_JQ
+# passes `status` only when it carries files that overlap the reader's touches.
+# So one session's stop can never wake another's, and the stop_hook_active
+# guard bounds the delivering session to a single extra turn.
 hookfn_stop() {
   parse_payload
   [ "$P_STOP" = "true" ] && exit 0
@@ -1709,9 +1718,19 @@ hookfn_stop() {
   resolve_room "$P_CWD" hot || exit 0
   ensure_room || exit 0
   consume_steers "$P_SID"
+  # Drain ordinary traffic too (SPEC "Stopping points" step 2). inject_ordinary
+  # owns the cursor advance, the mute/pause rules and the spoof/echo guards, so
+  # delivery-at-stop and delivery-on-prompt stay byte-identical in what they
+  # select — the only difference is the envelope they ride in.
+  inject_ordinary
+  local reason=""
   if [ -n "$STEER_NOTES" ]; then
-    local reason
     reason=$(steer_banner_wrap "$STEER_NOTES")
+  fi
+  if [ -n "$INJ_CTX" ]; then
+    if [ -n "$reason" ]; then reason="$reason$NL$INJ_CTX"; else reason=$INJ_CTX; fi
+  fi
+  if [ -n "$reason" ]; then
     jq -nc --arg r "$reason" '{decision:"block", reason:$r}' 2>/dev/null
     exit 0
   fi
