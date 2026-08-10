@@ -291,6 +291,120 @@ where this section explicitly amends it.
   fire ONE best-effort single-line curl to `https://ntfy.sh/<topic>` in the
   background (never blocks, never fails the hook, silent without config).
 
+## Remote approval — request / approve / grant (DRAFT, not implemented)
+
+> **Status: agreed specification, implementation in progress.** Decisions A1–A4 below are settled.
+
+### The problem this solves
+
+`steer` speaks with operator authority, and its producer guard cannot
+authenticate a same-user caller (see the limits above). So today a forged steer
+saying *"yes, ship it"* is indistinguishable from a real one. The fix is not a
+stronger guard — none is available at this trust boundary — but removing the
+prize: **steer stops being able to authorize anything.**
+
+That raises an obvious question: the whole point of the tailnet viewer is
+approving work from a phone. This section is how that keeps working.
+
+### The split
+
+`steer` conflates two things. Separate them:
+
+- **Guidance** (stays `steer`): free text, convenient, explicitly
+  NON-authorizing. "Rebase onto dev first." Forging it buys a suggestion.
+- **Authority** (new): a capability bound to ONE request, verified where the
+  model cannot write.
+
+### Objects
+
+- **Request** — created by the agent, so forging one achieves nothing:
+  ```json
+  {"req_id":"<uuid>", "session_id":"<sid>", "action":"<human summary>",
+   "target_hash":"sha256(<exact command or diff>)",
+   "created_ms":0, "expires_ms":0}
+  ```
+  Written to `approvals/req-<req_id>.json` in the room dir and appended to the
+  feed so the viewer can show it. Agent-writable by design.
+- **Grant** — held **only in the viewer server's memory**. Never a file: a
+  same-user-readable file would be forgeable, which is the failure mode this
+  whole section exists to avoid.
+
+### Properties a grant MUST have
+
+1. **Bound to `target_hash`.** "Approved: `terraform apply` with plan hash
+   `abc123`" cannot be replayed against a different apply.
+2. **Single use.** Consumed on first successful verification.
+3. **Short expiry.**
+4. **Verified at a point the model cannot bypass** (below).
+
+### Enforcement point
+
+A `PreToolUse` hook, **deny-by-default** for the gated commands. The harness
+runs it; the model cannot decline to consult it.
+
+This is what makes the design hold where file-based guards do not. The realistic
+adversary is a **prompt-injected model**, not arbitrary code execution — and a
+prompt-injected model can only forge a grant if it can run Bash, which is
+exactly what the gate denies. Ordering is load-bearing: the gate must be
+deny-by-default *before* the agent has an execution primitive.
+
+### Flow
+
+```
+1. agent runs a gated command
+2. hook-approve: no grant -> write request, DENY with a reason naming req_id
+3. session goes idle; viewer shows the pending request on the operator's phone
+4. operator reviews the ACTUAL command and taps Approve
+5. viewer records the grant in memory, and (if nudge is enabled) nudges the
+   session so it retries without waiting for a human at the keyboard
+6. agent retries; hook-approve verifies hash + expiry + single-use -> ALLOW
+```
+
+Step 5 is why the nudge exists; the pieces compose.
+
+### Why the loopback fix was a prerequisite
+
+Granting is a **write**. Until the funnel/TCP fail-open was closed, any local
+process could `POST` to loopback and be authorized as the operator — an agent
+could have approved its own request. Reading grant state stays unauthenticated
+(reading a grant cannot create one); `POST /api/approve` requires full auth.
+
+### Fail-closed rules
+
+- No viewer running → no grants possible → **deny**.
+- Request expired, hash mismatch, or grant already consumed → **deny**.
+- Hook cannot reach the viewer → **deny**.
+
+### Decisions
+
+- **Off by default.** The whole gate is inert unless
+  `$COMMS_STATE_DIR/approval-required` exists. It can block real work, so it is
+  opt-in exactly like `nudge-enabled`.
+- **A1 — Gated set: a narrow explicit list**, not the deploy detector. The
+  deploy detection in `hookfn_bash_pre` is tuned for *announcing* — it errs
+  toward matching so nobody misses a warning. A gate errs the other way: a false
+  match blocks real work and trains the operator to rubber-stamp. Default list,
+  overridable one pattern per line in `$COMMS_STATE_DIR/gated-commands`:
+  ```
+  git push
+  git merge
+  gh pr merge
+  terraform apply
+  terraform destroy
+  rm -rf
+  ```
+- **A2 — No viewer running → hard deny.** Falling back to the interactive prompt
+  would mean the gate silently disappears whenever the viewer is down, which is
+  precisely when an operator is least likely to notice. Fail closed; the flag
+  file is the escape hatch.
+- **A3 — Approving auto-nudges the session** when `nudge-enabled` is set. This is
+  what the nudge was built for: without it, a phone approval sits unused until a
+  human returns to the keyboard, which defeats remote approval.
+- **A4 — Strictly per-request grants.** No session-wide "approve everything for N
+  minutes" mode. A session-wide grant is replayable across commands, which throws
+  away property 1 (binding to `target_hash`) — the property that makes a leaked
+  grant useless. Convenience here buys back the exact hole being closed.
+
 ## Waking an idle session (nudge)
 
 Both delivery points require the target to be running a turn, so a session that
