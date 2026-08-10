@@ -498,7 +498,9 @@ _VIEWER_TOKEN = None
 # process that can reach loopback", and it is deliberately NOT written to a file
 # (a file would be same-user readable and prove nothing).
 CONSOLE_KEY_HEADER = "X-AC-Console-Key"
-CONSOLE_KEY = secrets.token_urlsafe(32)
+# serve.sh generates and exports this so it can print the keyed URL after
+# detaching a --resident server; we mint our own when launched directly.
+CONSOLE_KEY = os.environ.get("AC_CONSOLE_KEY") or secrets.token_urlsafe(32)
 # tailscale funnel = public internet, anonymous: it adds this header and does NOT
 # add user identity. Presence is an instant refusal.
 FUNNEL_HEADERS = ("Tailscale-Funnel-Request",)
