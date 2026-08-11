@@ -42,6 +42,14 @@ scenario_run() {
   expect_deploy "git push origin PROD-Fix"                push     prod-fix
   expect_deploy "npm ci && git push origin release-chain" push     release-chain
 
+  # `gh workflow run` dispatches CI that routinely applies terraform to a real
+  # environment. It produced NO record, so two sessions dispatching applies at
+  # once had to warn each other by hand. Target is --ref: the environment being
+  # changed, which is what concurrent-deploy detection compares.
+  expect_deploy "gh workflow run terraform.yml --ref dev"      workflow-run:terraform.yml dev
+  expect_deploy "gh workflow run deploy.yml -r main"           workflow-run:deploy.yml    main
+  expect_deploy "gh workflow run terraform.yml --ref=PROD"     workflow-run:terraform.yml prod
+
   # -- conservative non-match: a plain git subcommand records nothing -------
   before=$(feed_count '.kind=="deploy"')
   advance_ms 1000
