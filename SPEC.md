@@ -613,7 +613,17 @@ fires on *every* shell command and is the hottest hook in the system.
 | `git merge <ref>` | `merge` | current branch (the branch merged INTO) |
 | `gh pr merge [N] [--base B]` | `pr-merge` | base branch (`B`, else repo default) |
 | `terraform apply` / `tofu apply` | `apply` | workspace: from `-var-file=<x>` / `-chdir=<dir>` / cwd basename; label `prod` when a var-file/profile/dir says so, else `terraform:<hint>` |
+| `gh workflow run <wf> [--ref R]` | `workflow-run:<wf>` | `R` (else repo default) |
 | `scripts/deploy*`, `./deploy*`, `npm run deploy*`, `make deploy*` | `script` | the script/target token |
+
+A raw-payload fast-reject runs FIRST (`push|merge|apply|deploy|workflow`) so the
+precise matcher never forks on an unrelated command. **It must stay in sync with
+the allowlist** — `gh workflow run` was invisible for months because "workflow"
+was not a screen word, so the matcher never got to see it.
+
+CI dispatch counts as a deploy: `gh workflow run` routinely applies terraform to
+a real environment, and without a record there is no concurrent-deploy detection
+for it either.
 
 Matching is conservative (clear matches only); handles `&&`/`;` chains by scanning
 each segment. Target is normalized (trim, lowercase) and hashed for the marker
@@ -623,7 +633,7 @@ filename. False positives/negatives are acceptable — this is advisory.
 
 ```json
 {"v":1,"ts":<ms>,"room":"...","session_id":"...","name":"...","pid":<n>,
- "branch":"...","worktree":"...","kind":"deploy","action":"push|merge|pr-merge|apply|script",
+ "branch":"...","worktree":"...","kind":"deploy","action":"push|merge|pr-merge|apply|workflow-run:<wf>|script",
  "target":"<normalized>","phase":"start|end","cmd":"<command, ≤200 chars>"}
 ```
 

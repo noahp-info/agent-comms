@@ -783,8 +783,13 @@ lc() { # $1 -> lowercased (single tr fork; only on the matched path)
 # rc 0 = the command *might* be a deploy (contains a deploy keyword); rc 1 =
 # definitely not — the overwhelmingly common case, decided with no forks.
 deploy_screen() { # $1 raw payload (or command)
+  # Fast reject on the RAW payload before any parsing: cheap substring test, no
+  # forks, no I/O. Anything not containing one of these words cannot be a deploy,
+  # so the precise matcher never runs. Keep this in sync with match_deploy_segment
+  # — `gh workflow run` was invisible for exactly this reason: the matcher had no
+  # chance to see it because "workflow" was not a screen word.
   case "$1" in
-    *push*|*merge*|*apply*|*deploy*) return 0 ;;
+    *push*|*merge*|*apply*|*deploy*|*workflow*) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -861,6 +866,28 @@ _match_git() {
 
 _match_gh() {
   shift                                     # drop "gh"
+  # `gh workflow run` dispatches CI, which routinely runs terraform apply against
+  # a real environment. It was invisible here: no feed record, so no concurrent-
+  # deploy detection either — two sessions dispatching applies at the same time
+  # had to warn each other by hand. The target is --ref (the environment being
+  # changed), which is what collision detection compares.
+  if [ "${1:-}" = workflow ] && [ "${2:-}" = run ]; then
+    shift 2
+    local w a prev="" ref=""
+    w=${1:-workflow}
+    case "$w" in -*) w=workflow ;; esac
+    for a in "$@"; do
+      case "$a" in
+        --ref=*) ref=${a#--ref=} ;;
+        -r=*)    ref=${a#-r=} ;;
+      esac
+      case "$prev" in --ref|-r) ref=$a ;; esac
+      prev=$a
+    done
+    [ -n "$ref" ] || ref=$(repo_default_branch "$D_CWD")
+    [ -n "$ref" ] || ref=main
+    D_ACTION="workflow-run:$w"; D_TARGET_RAW=$ref; return 0
+  fi
   [ "${1:-}" = pr ] || return 1
   shift
   [ "${1:-}" = merge ] || return 1
