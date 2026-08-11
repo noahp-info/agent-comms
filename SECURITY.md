@@ -37,7 +37,14 @@ doesn't have to reverse-engineer the trust model.
   connects to loopback. Trusting absence made auth fail **open** under any front
   that does not inject identity headers.
   **Consequence that remains:** on a local-only install, any process that can
-  reach `127.0.0.1:<port>` can read the feed and post as the operator. On a
+  reach `127.0.0.1:<port>` can read the feed and post as the operator.
+- **Rooms are scoped.** A viewer serves the room it was started for; a request
+  naming another room is refused, and `/api/rooms` lists only that room (it
+  otherwise discloses every repo path on the machine). Set
+  `$COMMS_STATE_DIR/allow-cross-room` to restore the old behaviour.
+- **The state dir is created `700`.** It holds the whole inter-agent feed and,
+  when configured, `notify.json` — whose ntfy topic is a bearer credential.
+  It previously defaulted to `755`. On a
   single-user workstation that is your own code; on a shared/multi-user host it
   is not — do not run the viewer where you don't trust every local user.
 - **The console key** is minted per viewer launch, held only in the server's
@@ -64,9 +71,11 @@ of every other agent in that room.** Mitigations:
   against `~/.claude/sessions/<pid>.json`) **or** when the caller announces
   itself via `CLAUDE_SESSION_ID`. Viewer authority requires the token the running
   viewer mints at startup, not merely the `--as-viewer` flag.
-- A `say`/`dm` carrying the operator banner marker is dropped by the injector
-  (anti-spoof), and control characters are stripped from all delivered text, so
-  an agent message cannot forge banner delimiters.
+- A `say`/`dm` carrying ANY banner marker is dropped by the injector — the
+  `[agent-comms` prefix, so closing tags (`[agent-comms end]`,
+  `[agent-comms:operator end]`) are caught as well as opening ones. Control
+  characters are stripped from all delivered text, so an agent message cannot
+  forge banner delimiters.
 
 **What that guard does and does not buy.** It closes the paths that took no
 effort. Before, `comms.sh steer <target> <text>` from an agent's Bash tool

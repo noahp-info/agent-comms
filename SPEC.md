@@ -563,7 +563,11 @@ single use; a grant never transfers to a different command; a granted request is
 payload; with the nudge off, approving still succeeds and reports that nothing
 was woken) · `install-idempotent` (installing twice never registers a hook
 command twice, and a new hook still lands beside an existing one) ·
-`gated-command-matching` (mentioning a gated pattern — echoing, grepping, JSON
+`remote-wake-and-scope` (POST /api/nudge needs full auth
+and wakes an idle session with the fixed payload; a refusal is reported as
+`nudged:false` with the engine's reason; a malformed sid is rejected before
+shelling out; cross-room reads/writes/listing are refused unless
+allow-cross-room exists) · `gated-command-matching` (mentioning a gated pattern — echoing, grepping, JSON
 payloads — is NOT gated; real invocations behind separators, env assignments and
 wrapper words ARE; a custom list replaces the default) · `post-endpoint-auth` (loopback write OK; simulated fronted request
 without matching identity header → 403; with match → OK) · `notify-optional`

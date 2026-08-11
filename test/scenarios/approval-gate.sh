@@ -99,5 +99,27 @@ scenario_run() {
   hook_approve "$A" "$REPO" "$CMD"
   assert_allowed "the grant still applies to the exact command it was issued for"
 
+  # -- an EXPIRED request is reported as such, not as "no such request" -----
+  # A lapsed approval used to return a bare 404, indistinguishable from a broken
+  # gate. Observed live: an approval arrived 16 minutes after a 15-minute
+  # request and looked exactly like being denied again.
+  hook_approve "$A" "$REPO" "terraform destroy"
+  assert_denied "a second gated command is denied"
+  http_request GET "/api/approvals?room=$key" --header "X-AC-Console-Key: $CK"
+  RID3=$(printf '%s' "$HTTP_BODY" | jq -r '.requests[-1].req_id')
+  [ -n "$RID3" ] || fail "no pending request for the second command"
+
+  # age it past its own expiry, exactly as the clock would
+  reqf="$(room_dir)/approvals/req-$RID3.json"
+  [ -f "$reqf" ] || fail "request file $reqf is missing"
+  tmpf="$SCEN_ROOT/expired.json"
+  jq -c '.expires_ms = 1' "$reqf" > "$tmpf" && mv -f "$tmpf" "$reqf"
+
+  http_request POST /api/approve --header "X-AC-Console-Key: $CK" \
+    --data "{\"req_id\":\"$RID3\",\"room\":\"$key\"}"
+  assert_eq "$HTTP_STATUS" "410" "approving an expired request returns 410, not a bare 404"
+  assert_contains "$HTTP_BODY" "expired" "the response says the request expired"
+  assert_contains "$HTTP_BODY" "file a" "and says the agent will file a fresh one"
+
   viewer_server_stop
 }

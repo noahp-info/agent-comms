@@ -48,12 +48,12 @@ set_session_status() {
 # ------------------------------------------------------------ viewer token
 
 write_viewer_token() { # <token>
-  printf '%s\n' "$1" > "$COMMS_STATE_DIR/viewer-token"
-  chmod 600 "$COMMS_STATE_DIR/viewer-token" 2>/dev/null || true
+  printf '%s\n' "$1" > "$(room_dir)/viewer-token"
+  chmod 600 "$(room_dir)/viewer-token" 2>/dev/null || true
 }
 
 clear_viewer_token_file() {
-  rm -f "$COMMS_STATE_DIR/viewer-token" 2>/dev/null || true
+  rm -f "$(room_dir)/viewer-token" "$COMMS_STATE_DIR/viewer-token" 2>/dev/null || true
 }
 
 # -------------------------------------------------------------- nudge shim

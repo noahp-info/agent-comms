@@ -30,6 +30,8 @@ the operator identity -- session_id "operator", name "operator (viewer)"):
   POST /api/steer  {to?, text}        (comms.sh steer; room-wide without "to")
   POST /api/mute   {sid, on}
   POST /api/pause  {sid?|room, on}
+  POST /api/approve {req_id}          record a grant for one pending request
+  POST /api/nudge   {sid}             wake an idle session on demand
 
 Transcript mirror (v4 -- OFF by default, server-enforced opt-in):
   POST /api/transcript-mirror {on}   operator-authed; creates/removes the
@@ -40,16 +42,24 @@ Transcript mirror (v4 -- OFF by default, server-enforced opt-in):
                                      calls collapsed) as {next, lines, rotated}.
 
 Auth rule (reads AND writes; the socket always binds loopback only):
-  1. A request bearing NO Tailscale identity header is always authorized --
-     fronting configured or not. Any local process already has direct
-     comms.sh access, so loopback adds no privilege; locking out the
-     operator's own desktop browser when remote is enabled would be a false
-     control. The perimeter is the loopback bind + the tailnet.
-  2. A request bearing Tailscale-User-Login is authorized iff fronting is
-     configured (viewer-config.json exists -- room dir first, then the
-     state-dir root) AND the header equals its allowed_login.
-  3. Any other request bearing Tailscale-User-Login (mismatch, or no
-     fronting configured) -> 403 with zero state change.
+  0. Tailscale-Funnel-Request present -> 403 always. Funnel is public and
+     anonymous; remote.sh only ever uses `serve`, and this must fail CLOSED
+     if anything else fronts it.
+  1. Tailscale-User-Login present -> authorized iff fronting is configured
+     (viewer-config.json exists -- room dir first, then the state-dir root)
+     AND the header equals its allowed_login; otherwise 403, zero state change.
+  2. No identity header:
+       * fronting NOT configured -> authorized. Loopback really is the whole
+         perimeter, and any local process already has direct comms.sh access.
+       * fronting configured -> requires the console key (X-AC-Console-Key).
+         Without it the request may fetch the static shell and nothing else.
+     Header ABSENCE is not evidence of locality: every `tailscale serve`
+     request also arrives from 127.0.0.1, because the proxy connects to
+     loopback. Trusting absence made auth fail OPEN under any front that does
+     not inject identity headers.
+  3. Non-loopback client address -> 403.
+Rooms are scoped: a viewer serves the room it was started for, and a request
+naming another room is refused unless $COMMS_STATE_DIR/allow-cross-room exists.
 `tailscale serve` fronting is the only supported remote path (see remote.sh).
 """
 
@@ -489,7 +499,13 @@ def list_rooms():
 
 # ------------------------------------------------------- operator writes ----
 
-VIEWER_TOKEN_PATH = os.path.join(STATE_DIR, "viewer-token")
+# PER ROOM, not per state dir. A state-dir-global path meant two viewers for
+# two different repos clobbered each other's token: the second to start
+# overwrote the file, and the first then rejected its OWN token forever — so
+# every approval silently failed to verify, with the operator seeing a
+# successful "Approve" click and the agent still denied. Rooms are per-repo and
+# running several at once is normal usage, not an edge case.
+VIEWER_TOKEN_PATH = os.path.join(room_dir(ROOM), "viewer-token")
 _VIEWER_TOKEN = None
 
 # Console key: minted per launch, kept ONLY in this process's memory and handed
@@ -516,7 +532,7 @@ def mint_viewer_token():
     "just type the flag" path, not the same-user trust boundary."""
     global _VIEWER_TOKEN
     _VIEWER_TOKEN = secrets.token_hex(32)
-    os.makedirs(STATE_DIR, exist_ok=True)
+    os.makedirs(room_dir(ROOM), exist_ok=True)
     fd = os.open(VIEWER_TOKEN_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(_VIEWER_TOKEN + "\n")
@@ -575,6 +591,10 @@ def grant_take(target_hash):
         return g
 
 
+def cross_room_allowed():
+    return os.path.exists(os.path.join(STATE_DIR, "allow-cross-room"))
+
+
 def approvals_dir(key):
     return os.path.join(room_dir(key), "approvals")
 
@@ -596,6 +616,29 @@ def drop_request(key, req_id):
         os.unlink(p)
     except OSError:
         pass
+
+
+def request_state(key, req_id):
+    """-> ("ok"|"expired"|"missing", record|None) for ONE request, WITHOUT the
+    pruning pending_requests does. Telling expired apart from missing is the
+    difference between a clear dead end and a confusing one."""
+    p = request_path(key, req_id)
+    if not p:
+        return ("missing", None)
+    r = read_json_file(p)
+    if not isinstance(r, dict) or not isinstance(r.get("target_hash"), str):
+        return ("missing", None)
+    try:
+        expires = int(r.get("expires_ms") or 0)
+    except (TypeError, ValueError):
+        return ("missing", None)
+    if expires < int(time.time() * 1000):
+        try:
+            os.unlink(p)
+        except OSError:
+            pass
+        return ("expired", r)
+    return ("ok", r)
 
 
 def pending_requests(key):
@@ -815,6 +858,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             q = urllib.parse.parse_qs(url.query)
             key = q.get("room", [ROOM])[0]
+            # Reads are scoped to the fronted room for the same reason writes
+            # are; see _target_room.
+            if key != ROOM and not cross_room_allowed():
+                self._json({"ok": False,
+                            "error": "this viewer is scoped to room %s" % ROOM}, code=403)
+                return
             if url.path == "/api/approval":
                 # The enforcement hook's grant check. Authenticated with the
                 # VIEWER TOKEN, not the console key: the hook is a local process
@@ -872,7 +921,12 @@ class Handler(BaseHTTPRequestHandler):
                     since = 0
                 self._json(transcript(sid, since))
             elif url.path == "/api/rooms":
-                self._json(list_rooms())
+                # Listing every room also discloses every repo_root on the
+                # machine, so it follows the same scope as reads and writes.
+                rooms = list_rooms()
+                if not cross_room_allowed():
+                    rooms = [r for r in rooms if r.get("room_key") == ROOM]
+                self._json(rooms)
             elif url.path == "/api/approvals":
                 self._json({"requests": pending_requests(key)})
             elif url.path == "/api/export":
@@ -939,6 +993,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/pause": self._post_pause,
                 "/api/transcript-mirror": self._post_transcript_mirror,
                 "/api/approve": self._post_approve,
+                "/api/nudge": self._post_nudge,
             }.get(url.path)
             if route is None:
                 self._send(404, "text/plain; charset=utf-8", b"not found")
@@ -957,12 +1012,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def _target_room(self, req, allow_bool_room=False):
         """Optional "room": "<key>" in a POST body targets another room.
-        Returns a valid key or None (after sending the error response)."""
+        Returns a valid key or None (after sending the error response).
+
+        Scoped by default: a viewer serves the room it was started for. One
+        authenticated session used to reach EVERY room on the machine — reading
+        any project's feed and posting into it — which is broader than "the room
+        you fronted" and surprising for anyone who fronts one project on a
+        tailnet. Set $COMMS_STATE_DIR/allow-cross-room to restore it."""
         key = req.get("room", ROOM)
         if allow_bool_room and isinstance(key, bool):
             key = ROOM
         if not isinstance(key, str) or not valid_room(key):
             self._bad("unknown room")
+            return None
+        if key != ROOM and not cross_room_allowed():
+            self._json({"ok": False,
+                        "error": "this viewer is scoped to room %s" % ROOM}, code=403)
             return None
         return key
 
@@ -1013,12 +1078,19 @@ class Handler(BaseHTTPRequestHandler):
         key = self._target_room(req)
         if key is None:
             return
-        match = None
-        for r in pending_requests(key):
-            if r.get("req_id") == rid:
-                match = r
-                break
-        if match is None:
+        # Read the file directly rather than scanning pending_requests, which
+        # PRUNES expired entries — that made "expired" and "never existed"
+        # indistinguishable, so a lapsed approval returned a bare 404 and the
+        # operator could not tell a stale click from a broken gate. Observed
+        # live: an approval arrived 16 minutes after a 15-minute request and
+        # looked exactly like being denied again.
+        state, match = request_state(key, rid)
+        if state == "expired":
+            return self._json({"ok": False, "expired": True, "error":
+                               "that request expired — the agent will file a "
+                               "fresh one the next time it tries the command"},
+                              code=410)
+        if state != "ok":
             return self._json({"ok": False, "error": "no such pending request"}, code=404)
         ttl = max(0, int(match.get("expires_ms") or 0) - int(time.time() * 1000))
         grant_record(match["target_hash"], rid, match.get("session_id") or "", ttl)
@@ -1069,7 +1141,11 @@ class Handler(BaseHTTPRequestHandler):
     def _post_mute(self, req):
         sid = req.get("sid")
         on = req.get("on", True)
-        if not isinstance(sid, str) or not sid.strip():
+        # Charset-validated, not just non-empty: this sid becomes part of a
+        # filename (muted-<sid> / pause-<sid>) in the engine. The fixed prefix
+        # already binds the first path component, so no traversal was
+        # constructible — this keeps it that way by construction.
+        if not isinstance(sid, str) or not SID_RE.match(sid or ""):
             return self._bad('"sid" is required')
         if not isinstance(on, bool):
             return self._bad('"on" must be true or false')
@@ -1080,6 +1156,27 @@ class Handler(BaseHTTPRequestHandler):
         # session; the operator's authenticated console is the actor.
         rc, out, err = run_comms(["mute" if on else "unmute"], key, sid=sid)
         self._finish(rc, out, err)
+
+    def _post_nudge(self, req):
+        """Wake an idle session on demand. Without this, a session could only be
+        woken as a side effect of approving a pending request — so an idle
+        session holding unread DMs was unreachable from a phone, which is most of
+        the point of remote access.
+
+        Full auth, like every other write: it ultimately types into a terminal.
+        All the gates live in the engine (off by default, idle-only, fixed
+        payload, rate limit); this just carries the operator's intent to it."""
+        sid = req.get("sid")
+        if not isinstance(sid, str) or not SID_RE.match(sid):
+            return self._bad('"sid" must be a session id')
+        key = self._target_room(req)
+        if key is None:
+            return
+        rc, out, err = run_comms(["nudge", "--as-viewer", viewer_token(), sid], key)
+        # rc != 0 means refused, not broken — surface the engine's reason as-is
+        # rather than inventing one.
+        self._json({"ok": rc == 0, "nudged": rc == 0,
+                    "detail": (out or err or "").strip()[:400]})
 
     def _post_transcript_mirror(self, req):
         """Toggle the server-enforced transcript-mirror gate. on:true creates
@@ -1107,7 +1204,7 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(on, bool):
             return self._bad('"on" must be true or false')
         sid = req.get("sid")
-        if sid is not None and (not isinstance(sid, str) or not sid.strip()):
+        if sid is not None and (not isinstance(sid, str) or not SID_RE.match(sid or "")):
             return self._bad('"sid" must be a session id when present')
         key = self._target_room(req, allow_bool_room=True)
         if key is None:
