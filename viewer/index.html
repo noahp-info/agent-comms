@@ -1722,6 +1722,15 @@
     } else {
       pip.style.display = "none";
     }
+    if (apprAuthFailed) {
+      pip.style.display = "none";
+      apprPane.innerHTML = "<div class='apprnote'><b>Console key rejected.</b><br>" +
+        "This page is holding a key from an earlier viewer. Re-open the keyed " +
+        "URL printed by <code>comms.sh watch</code> (it looks like " +
+        "<code>http://localhost:PORT/#k=&hellip;</code>) in a NEW tab.<br>" +
+        "Approvals cannot be listed or granted until then.</div>";
+      return;
+    }
     if (!apprPending.length) {
       apprPane.innerHTML = "<div class='apprnote'>No pending approvals.</div>";
       return;
@@ -1740,11 +1749,22 @@
     apprPane.innerHTML = html;
   }
 
+  var apprAuthFailed = false;
+
   function pollApprovals() {
     return fetch(apiUrl("/api/approvals"), { cache: "no-store" })
-      .then(function (r) { return r.ok ? r.json() : { requests: [] }; })
+      .then(function (r) {
+        /* A rejected console key must NOT look like an empty queue. Rendering
+           403 as "no pending approvals" is how an operator ends up staring at
+           an empty pane while an agent sits blocked — it happened, and it is
+           the same silent-403 mistake the engine made on the grant check. */
+        if (r.status === 403) { apprAuthFailed = true; return null; }
+        if (!r.ok) return null;
+        apprAuthFailed = false;
+        return r.json();
+      })
       .then(function (d) {
-        apprPending = (d && d.requests) || [];
+        if (d) apprPending = d.requests || [];
         renderApprovals();
       })
       .catch(function () { /* viewer may be mid-restart; next poll retries */ });
